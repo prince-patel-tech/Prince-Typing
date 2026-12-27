@@ -1,14 +1,12 @@
 /* ══════════════════════════════════════════════════════════════
-   KeyDrift v3.0.0 — js/multiplayer.js
+   KeyDrift v4.2.0 — js/multiplayer.js
    REAL Supabase-Connected Private Friend Racing & Invitation System.
    - ZERO fake players, ZERO simulated bots, ZERO local-only fakes.
    - Unique 6-character room codes + copyable ?room=XXXXXX invite link.
-   - Confirmed online presence via Supabase Realtime Presence.
-   - Real invitation cards (pending / accept / decline / expired).
-   - Synchronized countdown via rooms.starts_at server timestamp.
-   - Live opponent progress & customized vehicles on multi-lane track.
+   - Lazy lobby WS connect (zero idle sockets for solo typers!).
+   - Clean ephemeral invite channel leave() (zero leaked channels!).
+   - Adaptive room poll (15s healthy WS / 4s reconnecting, paused hidden).
    - Server-atomic finish_multiplayer_race RPC winner synchronization.
-   - Reconnection & automatic resync handling.
    ══════════════════════════════════════════════════════════════ */
 window.KeyDrift = window.KeyDrift || {};
 
@@ -20,6 +18,9 @@ window.KeyDrift = window.KeyDrift || {};
   let roomChannel = null;
   let lobbyChannel = null;
   let inviteChannel = null;
+  let lobbyConnected = false;
+  let visListenerBound = false;
+  const ephemeralInvRefs = new Map(); // userId -> { ch, count, timer }
   let onlineUsers = new Map(); // userId -> { userId, username, displayName, vehicleId }
   let invitations = [];
   let countdownTimer = null;
@@ -46,6 +47,12 @@ window.KeyDrift = window.KeyDrift || {};
         if (status === 'online' && currentRoom) {
           resyncRoom();
         }
+      });
+    }
+    if (!visListenerBound) {
+      visListenerBound = true;
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && currentRoom) resyncRoom();
       });
     }
   }
@@ -98,15 +105,22 @@ window.KeyDrift = window.KeyDrift || {};
         refreshInvitations();
       });
     }
+    lobbyConnected = true;
     refreshInvitations();
     render();
   }
 
   function disconnectAll() {
     clearTimers();
+    ephemeralInvRefs.forEach((entry) => {
+      clearTimeout(entry.timer);
+      try { entry.ch.leave(); } catch (e) {}
+    });
+    ephemeralInvRefs.clear();
     if (roomChannel) { roomChannel.leave(); roomChannel = null; }
     if (lobbyChannel) { lobbyChannel.leave(); lobbyChannel = null; }
     if (inviteChannel) { inviteChannel.leave(); inviteChannel = null; }
+    lobbyConnected = false;
     onlineUsers = new Map();
     currentRoom = null;
     participants = [];
@@ -115,7 +129,18 @@ window.KeyDrift = window.KeyDrift || {};
 
   function clearTimers() {
     if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
-    if (syncTimer) { clearInterval(syncTimer); syncTimer = null; }
+    if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
+  }
+
+  function scheduleRoomPoll() {
+    if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
+    if (!currentRoom) return;
+    const wsHealthy = KD.Cloud && KD.Cloud.Realtime && KD.Cloud.Realtime.isConnected();
+    const delay = wsHealthy ? 15000 : 4000;
+    syncTimer = setTimeout(async () => {
+      if (currentRoom && !document.hidden) await resyncRoom();
+      if (currentRoom) scheduleRoomPoll();
+    }, delay);
   }
 
   async function refreshInvitations() {
@@ -229,10 +254,8 @@ window.KeyDrift = window.KeyDrift || {};
       resyncRoom();
     });
 
-    // Backup light poll for networks that throttle WebSockets
-    syncTimer = setInterval(() => {
-      if (currentRoom && !document.hidden) resyncRoom();
-    }, 3500);
+    // Adaptive fallback poll: 15s when Realtime WS healthy, 4s when reconnecting
+    scheduleRoomPoll();
 
     render();
   }
@@ -448,10 +471,26 @@ window.KeyDrift = window.KeyDrift || {};
       fromProfile: st.profile,
       toUserId: target.id
     });
-    const ch = KD.Cloud.Realtime.subscribe(`invites-${target.id}`);
-    setTimeout(() => {
-      ch.sendBroadcast('invite', { roomCode: currentRoom.code, from: st.profile.displayName });
-    }, 350);
+    if (target.id !== myUserId()) {
+      const key = String(target.id);
+      let ref = ephemeralInvRefs.get(key);
+      if (!ref) {
+        ref = { ch: KD.Cloud.Realtime.subscribe(`invites-${key}`), timer: null };
+        ephemeralInvRefs.set(key, ref);
+      }
+      clearTimeout(ref.timer);
+      const roomCode = currentRoom.code;
+      const fromName = st.profile.displayName;
+      setTimeout(() => {
+        try { ref.ch.sendBroadcast('invite', { roomCode, from: fromName }); } catch (e) {}
+      }, 350);
+      ref.timer = setTimeout(() => {
+        const cur = ephemeralInvRefs.get(key);
+        if (!cur) return;
+        ephemeralInvRefs.delete(key);
+        try { cur.ch.leave(); } catch (e) {}
+      }, 1400);
+    }
     hooks.showToast(`Invitation sent to @${target.username}!`);
     refreshInvitations();
   }
@@ -663,6 +702,7 @@ window.KeyDrift = window.KeyDrift || {};
     shareInviteLink,
     refreshInvitations,
     render,
+    isLobbyConnected: () => lobbyConnected,
     isInActiveRace: () => mpRaceActive && !!currentRoom,
     getCurrentRoom: () => currentRoom,
     getParticipants: () => participants

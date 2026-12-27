@@ -1,8 +1,9 @@
 /* ══════════════════════════════════════════════════════════════
-   KeyDrift v3.0.0 — js/race-engine.js
+   KeyDrift v4.2.0 — js/race-engine.js
    Horizontal Drift Track rendering the EXACT selected customized
    vehicle (Mahindra Thar, Maruti Swift, Sports, Drift, Supercars)
    in Solo vs Ghost AND multi-lane Private Multiplayer races!
+   - Reuses lane DOM nodes by data-uid to eliminate SVG teardown thrash.
    ══════════════════════════════════════════════════════════════ */
 window.KeyDrift = window.KeyDrift || {};
 
@@ -127,41 +128,79 @@ window.KeyDrift = window.KeyDrift || {};
       }
     }
 
-    // Multi-lane renderer for REAL private multiplayer races
+    // Multi-lane renderer for REAL private multiplayer races (reuses DOM/SVG nodes per driver!)
     function renderMultiLanes(container, participants, currentUserId) {
       if (!container) return;
-      container.innerHTML = '';
-      (participants || []).forEach((p) => {
-        const isMe = p.user_id === currentUserId;
-        const lane = document.createElement('div');
-        lane.className = 'mp-lane' + (isMe ? ' is-me' : '');
+      const list = Array.isArray(participants) ? participants : [];
+      const existing = new Map();
+      Array.from(container.children).forEach((el) => {
+        const uid = el.getAttribute && el.getAttribute('data-uid');
+        if (uid) existing.set(uid, el);
+      });
 
-        const meta = document.createElement('div');
-        meta.className = 'mp-lane-meta';
-        const nm = document.createElement('strong');
-        nm.textContent = (p.display_name || p.username || 'Driver') + (isMe ? ' (You)' : '');
+      const seen = new Set();
+      list.forEach((p) => {
+        const uid = String(p.user_id || '');
+        if (!uid) return;
+        seen.add(uid);
+        const isMe = uid === currentUserId;
         const vehObj = KD.Vehicles.vehicleById(p.vehicle_id || 'mahindra-thar');
-        const tel = document.createElement('span');
-        tel.className = 'mono';
-        tel.textContent = `${vehObj.name} · ${Math.round(p.net_wpm || 0)} WPM · ${Number(p.accuracy || 100).toFixed(0)}%${p.finished_at ? ' · DONE' : ''}`;
-        meta.appendChild(nm);
-        meta.appendChild(tel);
-
-        const road = document.createElement('div');
-        road.className = 'mp-road';
-        const slot = document.createElement('div');
-        slot.className = 'car-slot mp-car-slot' + ((p.net_wpm || 0) >= 60 && !p.finished_at && vfxEnabled ? ' drifting' : '');
-        slot.style.left = `${clamp(Number(p.progress_pct) || 0, 0, 100).toFixed(2)}%`;
         const livery = p.vehicle_livery && Object.keys(p.vehicle_livery).length ? p.vehicle_livery : null;
-        slot.innerHTML = KD.Vehicles.renderVehicleSvg(vehObj.id, livery, { width: 64, height: 22, className: 'race-car player-car' });
-        road.appendChild(slot);
-        const fin = document.createElement('div');
-        fin.className = 'track-finish';
-        road.appendChild(fin);
+        const svgSig = `${vehObj.id}|${livery ? JSON.stringify(livery) : ''}`;
+        const labelTxt = (p.display_name || p.username || 'Driver') + (isMe ? ' (You)' : '');
+        const telTxt = `${vehObj.name} · ${Math.round(p.net_wpm || 0)} WPM · ${Number(p.accuracy || 100).toFixed(0)}%${p.finished_at ? ' · DONE' : ''}`;
+        const pctStr = `${clamp(Number(p.progress_pct) || 0, 0, 100).toFixed(2)}%`;
+        const isDrifting = (p.net_wpm || 0) >= 60 && !p.finished_at && vfxEnabled;
 
-        lane.appendChild(meta);
-        lane.appendChild(road);
-        container.appendChild(lane);
+        let lane = existing.get(uid);
+        if (!lane) {
+          lane = document.createElement('div');
+          lane.className = 'mp-lane' + (isMe ? ' is-me' : '');
+          lane.setAttribute('data-uid', uid);
+
+          const meta = document.createElement('div');
+          meta.className = 'mp-lane-meta';
+          const nm = document.createElement('strong');
+          nm.className = 'mp-lane-name';
+          const tel = document.createElement('span');
+          tel.className = 'mono mp-lane-tel';
+          meta.appendChild(nm);
+          meta.appendChild(tel);
+
+          const road = document.createElement('div');
+          road.className = 'mp-road';
+          const slot = document.createElement('div');
+          slot.className = 'car-slot mp-car-slot';
+          const fin = document.createElement('div');
+          fin.className = 'track-finish';
+          road.appendChild(slot);
+          road.appendChild(fin);
+
+          lane.appendChild(meta);
+          lane.appendChild(road);
+          container.appendChild(lane);
+        }
+
+        lane.classList.toggle('is-me', isMe);
+        const nmEl = lane.querySelector('.mp-lane-name');
+        if (nmEl && nmEl.textContent !== labelTxt) nmEl.textContent = labelTxt;
+        const telEl = lane.querySelector('.mp-lane-tel');
+        if (telEl && telEl.textContent !== telTxt) telEl.textContent = telTxt;
+        const slotEl = lane.querySelector('.mp-car-slot');
+        if (slotEl) {
+          slotEl.style.left = pctStr;
+          slotEl.classList.toggle('drifting', isDrifting);
+          if (slotEl.getAttribute('data-svg-sig') !== svgSig) {
+            slotEl.innerHTML = KD.Vehicles.renderVehicleSvg(vehObj.id, livery, { width: 64, height: 22, className: 'race-car player-car' });
+            slotEl.setAttribute('data-svg-sig', svgSig);
+          }
+        }
+      });
+
+      existing.forEach((el, uid) => {
+        if (!seen.has(uid) && el.parentNode === container) {
+          container.removeChild(el);
+        }
       });
     }
 

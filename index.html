@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="prince-royale" data-vfx="on" data-kd-version="4.1.0">
+<html lang="en" data-theme="prince-royale" data-vfx="on" data-kd-version="4.2.0">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
@@ -611,6 +611,9 @@
       <div id="lb-champion"></div>
       <div id="lb-podium" class="podium-grid"></div>
       <div id="lb-list" class="lb-list"></div>
+      <div class="lb-more-wrap">
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-lb-more" hidden>Load More Drivers</button>
+      </div>
     </section>
 
     <!-- ─────────── VIEW: PRACTICE ─────────── -->
@@ -1052,7 +1055,7 @@
         </div>
       </div>
       <div class="card creator-bar">
-        <span><strong>KeyDrift</strong> <span class="version-pill">v4.1.0</span> — Type Faster. Drift Harder.</span>
+        <span><strong>KeyDrift</strong> <span class="version-pill">v4.2.0</span> — Type Faster. Drift Harder.</span>
         <span>Created by <strong>Prince Patel</strong></span>
       </div>
     </section>
@@ -1123,6 +1126,8 @@
           <label class="field-block"><span class="field-label">Registered Email</span><input type="email" id="reset-email" class="text-input" required autocomplete="email" inputmode="email" placeholder="you@example.com"><div id="reset-email-hint" class="email-hint-row" hidden></div></label>
           <button type="submit" class="btn btn-primary" id="btn-reset-submit">Send Reset Link</button>
         </form>
+
+        <div id="auth-captcha-wrap" class="auth-captcha-wrap" hidden></div>
 
         <div id="auth-resend-row" class="auth-resend-row" hidden>
           <span>Didn't receive the confirmation email?</span>

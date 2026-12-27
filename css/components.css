@@ -451,3 +451,5 @@ body:has(#update-banner:not([hidden])) .toast { bottom: 82px; }
   background: var(--accent-soft); color: var(--accent); font-family: var(--font-mono);
   font-size: 0.72rem; font-weight: 700; vertical-align: middle;
 }
+.lb-more-wrap { display: flex; justify-content: center; margin-top: 14px; }
+.auth-captcha-wrap { margin-top: 10px; display: flex; justify-content: center; min-height: 65px; }

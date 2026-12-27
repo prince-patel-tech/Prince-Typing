@@ -1,11 +1,11 @@
 /* ══════════════════════════════════════════════════════════════
-   KeyDrift v4.1.0 — js/app.js
+   KeyDrift v4.2.0 — js/app.js
    Complete merged controller: 30 themes (Prince Royale default),
    independent word/char spacing, Mahindra Thar, Scorpio, Fortuner & Swift,
-   Focus Mode, Celebration, legal pages & signup consents + FULL v3.2 fixes:
-   native full-stage mobile overlay, Mobile Word Cue, email typo hints & 429
-   rate-limit UX + resend cooldown, non-destructive session & Sync Now mutex,
-   verified writes + schema fallbacks, and mid-typing SW defer guard.
+   Focus Mode, Celebration, legal pages & signup consents + FULL v3.2 fixes +
+   v4.2 scalability hardening: lazy Multiplayer WS (0 sockets for solo typers),
+   1500ms debounced profile sync + keepalive tab-hide flush, Leaderboard
+   pagination, and optional dormant Cloudflare Turnstile CAPTCHA support.
    ══════════════════════════════════════════════════════════════ */
 (function () {
   'use strict';
@@ -41,6 +41,9 @@
   let isAuthBusy = false;
   let resendCooldownTimer = null;
   let lastAuthEmail = '';
+  let turnstileWidgetId = null;
+  let turnstileToken = '';
+  let turnstileLoading = false;
   const RESEND_COOLDOWN_KEY = 'keydrift_resend_cooldown_until';
 
   // Garage state
@@ -157,7 +160,23 @@
         });
         setSyncLabel('Sync pending — retry when online');
       }
-    }, 650);
+    }, 1500);
+  }
+
+  function flushDirtyProfileKeepalive() {
+    if (!state || !state.syncMeta || !state.syncMeta.dirtyProfile) return;
+    if (!KD.Cloud.isConfigured() || !KD.Cloud.isAuthenticated() || navigator.onLine === false) return;
+    if (cloudSaveTimer) { clearTimeout(cloudSaveTimer); cloudSaveTimer = null; }
+    KD.Cloud.saveProfileToCloud(state, { keepalive: true }).then((res) => {
+      state.lastSyncedAt = new Date().toISOString();
+      setSyncMeta({
+        dirtyProfile: false,
+        lastSyncAt: state.lastSyncedAt,
+        lastSyncStatus: 'ok',
+        lastSyncError: (res && res.schemaNote) || '',
+        lastProfileUpdatedAt: (res && res.row && res.row.updated_at) || state.lastSyncedAt
+      });
+    }).catch(() => {});
   }
 
   async function flushPendingRaces() {
@@ -290,7 +309,11 @@
       });
       setSyncLabel(`Last synced: ${formatSyncTime(nowIso)}`);
       updateAuthUI();
-      try { KD.Multiplayer.connectLobby(); } catch (e) {}
+      // Lazy Realtime connect: only open lobby/invite WebSockets when user actually visits Race view or ?room= link
+      const hasRoomParam = /[?&]room=[A-Za-z0-9]{6}/i.test(window.location.search || '');
+      if (activeView === 'multiplayer' || hasRoomParam || (KD.Multiplayer.isLobbyConnected && KD.Multiplayer.isLobbyConnected())) {
+        try { KD.Multiplayer.connectLobby(); } catch (e) {}
+      }
       return { ok: true, uploaded, profilePushed, syncedTotal, schemaNote };
     } catch (e) {
       const msg = (e && e.message) || 'Could not reach server.';
@@ -351,7 +374,7 @@
       if (showroom) showroom.start();
     } else if (showroom) showroom.stop();
 
-    if (view === 'leaderboard') { KD.Leaderboard.refresh(); KD.Leaderboard.startPolling(); }
+    if (view === 'leaderboard') { KD.Leaderboard.refresh({ force: false }); KD.Leaderboard.startPolling(); }
     else KD.Leaderboard.stopPolling();
 
     if (view === 'multiplayer') { KD.Multiplayer.connectLobby(); KD.Multiplayer.render(); }
@@ -429,8 +452,56 @@
         $('#auth-resend-row').hidden = false;
         ensureResendCountdown();
       }
+      ensureTurnstileWidget();
     }
     $('#modal-auth').hidden = false;
+  }
+
+  /* ── Optional Cloudflare Turnstile CAPTCHA (dormant when TURNSTILE_SITE_KEY is empty) ── */
+  function getTurnstileSiteKey() {
+    return (KD.Cloud && KD.Cloud.getTurnstileSiteKey && KD.Cloud.getTurnstileSiteKey()) || '';
+  }
+  function resetTurnstileWidget() {
+    turnstileToken = '';
+    if (window.turnstile && turnstileWidgetId !== null) {
+      try { window.turnstile.reset(turnstileWidgetId); } catch (e) {}
+    }
+  }
+  function ensureTurnstileWidget() {
+    const wrap = $('#auth-captcha-wrap');
+    const siteKey = getTurnstileSiteKey();
+    if (!wrap || !siteKey) { if (wrap) wrap.hidden = true; return; }
+    wrap.hidden = false;
+    const render = () => {
+      if (!window.turnstile || turnstileWidgetId !== null) return;
+      try {
+        turnstileWidgetId = window.turnstile.render(wrap, {
+          sitekey: siteKey,
+          theme: 'auto',
+          callback: (tok) => { turnstileToken = tok || ''; },
+          'expired-callback': () => { turnstileToken = ''; },
+          'error-callback': () => { turnstileToken = ''; }
+        });
+      } catch (e) {}
+    };
+    if (window.turnstile) { render(); return; }
+    if (turnstileLoading) return;
+    turnstileLoading = true;
+    const sc = document.createElement('script');
+    sc.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+    sc.async = true;
+    sc.defer = true;
+    sc.onload = () => { turnstileLoading = false; render(); };
+    sc.onerror = () => { turnstileLoading = false; };
+    document.head.appendChild(sc);
+  }
+  function requireTurnstileIfConfigured() {
+    if (!getTurnstileSiteKey()) return { ok: true, token: '' };
+    if (!turnstileToken) {
+      showAuthMsg('err', 'Please complete the quick security check below before continuing.');
+      return { ok: false, token: '' };
+    }
+    return { ok: true, token: turnstileToken };
   }
 
   function switchAuthTab(tab) {
@@ -1523,10 +1594,12 @@
       if (!ev.ok) { showAuthMsg('err', ev.error); $('#login-email').focus(); return; }
       const pw = $('#login-password').value;
       if (!pw) { showAuthMsg('err', 'Please enter your password.'); $('#login-password').focus(); return; }
+      const cap = requireTurnstileIfConfigured();
+      if (!cap.ok) return;
       isAuthBusy = true;
       const btn = $('#btn-login-submit'); btn.disabled = true; btn.textContent = 'Signing in…';
       try {
-        await KD.Cloud.signIn({ email: ev.email, password: pw });
+        await KD.Cloud.signIn({ email: ev.email, password: pw, captchaToken: cap.token });
         lastAuthEmail = '';
         if ($('#auth-resend-row')) $('#auth-resend-row').hidden = true;
         await syncFromCloud();
@@ -1535,7 +1608,7 @@
       } catch (err) {
         showAuthMsg('err', KD.Cloud.formatAuthError(err));
         if (/not confirmed/i.test(String((err && err.message) || ''))) showResendRow(ev.email);
-      } finally { isAuthBusy = false; btn.disabled = false; btn.textContent = 'Log In'; updateResendCooldownUI(); }
+      } finally { isAuthBusy = false; btn.disabled = false; btn.textContent = 'Log In'; resetTurnstileWidget(); updateResendCooldownUI(); }
     });
 
     $('#form-signup').addEventListener('submit', async (e) => {
@@ -1558,10 +1631,12 @@
       if ($('#consent-leaderboard') && !$('#consent-leaderboard').checked) {
         showAuthMsg('err', 'Please acknowledge public leaderboard visibility (you can switch to Private in Settings).'); return;
       }
+      const cap = requireTurnstileIfConfigured();
+      if (!cap.ok) return;
       isAuthBusy = true;
       const btn = $('#btn-signup-submit'); btn.disabled = true; btn.textContent = 'Creating…';
       try {
-        const res = await KD.Cloud.signUp({ displayName, username, email: ev.email, password: pw });
+        const res = await KD.Cloud.signUp({ displayName, username, email: ev.email, password: pw, captchaToken: cap.token });
         state.profile.consentVersion = 'v4-2026-12';
         state.profile.consentAt = new Date().toISOString();
         KD.Storage.save();
@@ -1580,7 +1655,7 @@
       } catch (err) {
         showAuthMsg('err', KD.Cloud.formatAuthError(err));
         if (err && (err.status === 429 || /rate limit|over_email_send_rate_limit/i.test(String(err.message || '')))) startResendCooldown(60);
-      } finally { isAuthBusy = false; btn.disabled = false; btn.textContent = 'Create Account'; updateResendCooldownUI(); }
+      } finally { isAuthBusy = false; btn.disabled = false; btn.textContent = 'Create Account'; resetTurnstileWidget(); updateResendCooldownUI(); }
     });
 
     $('#form-reset').addEventListener('submit', async (e) => {
@@ -1589,16 +1664,18 @@
       if (!KD.Cloud.isConfigured()) { showAuthMsg('err', 'Configure Supabase first to send password reset emails.'); return; }
       const ev = KD.Cloud.validateEmail($('#reset-email').value);
       if (!ev.ok) { showAuthMsg('err', ev.error); $('#reset-email').focus(); return; }
+      const cap = requireTurnstileIfConfigured();
+      if (!cap.ok) return;
       isAuthBusy = true;
       const btn = $('#btn-reset-submit'); btn.disabled = true; btn.textContent = 'Sending…';
       try {
-        await KD.Cloud.sendPasswordReset(ev.email);
+        await KD.Cloud.sendPasswordReset(ev.email, cap.token);
         showAuthMsg('ok', 'Password reset email sent. Check your inbox and spam folder.');
         startResendCooldown(60);
       } catch (err) {
         showAuthMsg('err', KD.Cloud.formatAuthError(err));
         if (err && (err.status === 429 || /rate limit|over_email_send_rate_limit/i.test(String(err.message || '')))) startResendCooldown(60);
-      } finally { isAuthBusy = false; btn.disabled = false; btn.textContent = 'Send Reset Link'; updateResendCooldownUI(); }
+      } finally { isAuthBusy = false; btn.disabled = false; btn.textContent = 'Send Reset Link'; resetTurnstileWidget(); updateResendCooldownUI(); }
     });
 
     const btnResend = $('#btn-resend-confirm');
@@ -1609,18 +1686,20 @@
         const rawEmail = lastAuthEmail || ($('#signup-email') && $('#signup-email').value) || ($('#login-email') && $('#login-email').value) || '';
         const ev = KD.Cloud.validateEmail(rawEmail);
         if (!ev.ok) { showAuthMsg('err', ev.error); return; }
+        const cap = requireTurnstileIfConfigured();
+        if (!cap.ok) return;
         isAuthBusy = true;
         btnResend.disabled = true;
         btnResend.textContent = 'Sending…';
         try {
-          await KD.Cloud.resendConfirmationEmail(ev.email);
+          await KD.Cloud.resendConfirmationEmail(ev.email, cap.token);
           lastAuthEmail = ev.email;
           showAuthMsg('ok', `Confirmation email resent to ${ev.email}. Check your inbox and spam folder.`);
           startResendCooldown(60);
         } catch (err) {
           showAuthMsg('err', KD.Cloud.formatAuthError(err));
           if (err && (err.status === 429 || /rate limit|over_email_send_rate_limit/i.test(String(err.message || '')))) startResendCooldown(60);
-        } finally { isAuthBusy = false; updateResendCooldownUI(); }
+        } finally { isAuthBusy = false; resetTurnstileWidget(); updateResendCooldownUI(); }
       });
     }
 
@@ -1804,7 +1883,8 @@
       KD.Leaderboard.setPeriod(b.dataset.period);
     }));
     $('#lb-sort').addEventListener('change', (e) => KD.Leaderboard.setSort(e.target.value));
-    $('#btn-lb-refresh').addEventListener('click', () => KD.Leaderboard.refresh());
+    $('#btn-lb-refresh').addEventListener('click', () => KD.Leaderboard.refresh({ force: true }));
+    if ($('#btn-lb-more')) $('#btn-lb-more').addEventListener('click', () => KD.Leaderboard.loadMore());
 
     // Practice Hub
     $('#btn-trainer-start').addEventListener('click', startWeakKeysDrill);
@@ -2051,6 +2131,10 @@
       setSyncMeta({ lastSyncStatus: 'offline', lastSyncError: 'Offline — progress is safely saved locally.' });
       setSyncLabel('Offline — local cache preserved');
     });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) flushDirtyProfileKeepalive();
+    });
+    window.addEventListener('pagehide', flushDirtyProfileKeepalive);
 
     // PWA Install Prompt
     window.addEventListener('beforeinstallprompt', (e) => {

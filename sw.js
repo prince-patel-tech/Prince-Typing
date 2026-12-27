@@ -1,4 +1,4 @@
-/* KeyDrift v4.1.0 Service Worker — Safe Non-Disruptive Offline Updates
+/* KeyDrift v4.2.0 Service Worker — Safe Non-Disruptive Offline Updates
    - NEVER calls skipWaiting() inside install (never force-reloads mid-typing!).
    - Activates new version ONLY when user confirms Reload (or next natural tab restart).
    - Network-first for HTML, JS & CSS so stale/mismatched assets never mix.
@@ -6,7 +6,7 @@
    - NEVER touches localStorage or Supabase auth sessions. */
 'use strict';
 
-const CACHE_NAME = 'keydrift-cache-v4.1.0';
+const CACHE_NAME = 'keydrift-cache-v4.2.0';
 const CORE_ASSETS = [
   './',
   './index.html',

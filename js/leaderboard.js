@@ -1,9 +1,10 @@
 /* ══════════════════════════════════════════════════════════════
-   KeyDrift v3.0.0 — js/leaderboard.js
+   KeyDrift v4.2.0 — js/leaderboard.js
    Real Global Leaderboard powered strictly by Supabase database.
    Features Champion #1 spotlight (with Wins, Avg WPM, live vehicle
    SVG, badges & public-only social links), Top 2/3 podium,
-   standings, and Realtime postgres_changes + reconnect resync.
+   paginated standings, 10s response cache, 3s Realtime debounce,
+   clean unsubscribe on tab leave, and 60s visibility-aware poll.
    ZERO fake users ever displayed.
    ══════════════════════════════════════════════════════════════ */
 window.KeyDrift = window.KeyDrift || {};
@@ -11,10 +12,18 @@ window.KeyDrift = window.KeyDrift || {};
 (function (KD) {
   'use strict';
 
+  const PAGE_SIZE = 50;
+  const CACHE_TTL_MS = 10000;
   let currentPeriod = 'all';
   let currentSort = 'wpm';
+  let currentOffset = 0;
+  let loadedRows = [];
+  let hasMore = false;
+  let lastFetchedAt = 0;
+  let lastCacheKey = '';
   let pollTimer = null;
   let rtChannel = null;
+  let rtDebounce = null;
 
   function safeExternalLink(url) {
     if (!url || typeof url !== 'string') return '';
@@ -200,7 +209,40 @@ window.KeyDrift = window.KeyDrift || {};
     return copy;
   }
 
-  async function refresh() {
+  function updateMoreBtn() {
+    const moreBtn = document.getElementById('btn-lb-more');
+    if (!moreBtn) return;
+    moreBtn.hidden = !hasMore;
+    moreBtn.disabled = false;
+    moreBtn.textContent = 'Load More Drivers';
+  }
+
+  function renderAll(statusText) {
+    const emptyEl = document.getElementById('lb-empty');
+    const champEl = document.getElementById('lb-champion');
+    const podiumEl = document.getElementById('lb-podium');
+    const listEl = document.getElementById('lb-list');
+    const statusEl = document.getElementById('lb-status');
+    const rows = sortRows(loadedRows);
+    if (!rows.length) {
+      champEl.innerHTML = ''; podiumEl.innerHTML = ''; listEl.innerHTML = '';
+      if (emptyEl) emptyEl.hidden = false;
+      hasMore = false;
+      updateMoreBtn();
+      if (statusEl) statusEl.textContent = 'Connected · 0 recorded races in this period.';
+      return;
+    }
+    if (emptyEl) emptyEl.hidden = true;
+    renderChampion(champEl, rows[0]);
+    renderPodium(podiumEl, rows.slice(1, 3));
+    renderStandings(listEl, rows.slice(3));
+    updateMoreBtn();
+    if (statusEl && statusText) statusEl.textContent = statusText;
+  }
+
+  async function refresh(opts = {}) {
+    const append = !!opts.append;
+    const force = !!opts.force;
     const statusEl = document.getElementById('lb-status');
     const setupEl = document.getElementById('lb-setup-notice');
     const emptyEl = document.getElementById('lb-empty');
@@ -213,29 +255,49 @@ window.KeyDrift = window.KeyDrift || {};
       if (setupEl) setupEl.hidden = false;
       if (emptyEl) emptyEl.hidden = true;
       champEl.innerHTML = ''; podiumEl.innerHTML = ''; listEl.innerHTML = '';
+      hasMore = false; updateMoreBtn();
       if (statusEl) statusEl.textContent = 'Database not configured — zero fake players shown.';
       return;
     }
 
     if (setupEl) setupEl.hidden = true;
-    if (statusEl) statusEl.textContent = 'Loading live rankings…';
+    const key = `${currentPeriod}`;
+    if (!append && !force && loadedRows.length && lastCacheKey === key && (Date.now() - lastFetchedAt) < CACHE_TTL_MS) {
+      renderAll(`Live · ${loadedRows.length} driver${loadedRows.length === 1 ? '' : 's'} ranked · Cached ${Math.max(1, Math.round((Date.now() - lastFetchedAt) / 1000))}s ago`);
+      return;
+    }
+
+    if (!append) {
+      currentOffset = 0;
+      if (statusEl) statusEl.textContent = 'Loading live rankings…';
+    } else {
+      const moreBtn = document.getElementById('btn-lb-more');
+      if (moreBtn) { moreBtn.disabled = true; moreBtn.textContent = 'Loading…'; }
+    }
+
     try {
-      const res = await KD.Cloud.fetchLeaderboard(currentPeriod, 50);
-      const rows = sortRows(res.rows || []);
-      if (!rows.length) {
-        champEl.innerHTML = ''; podiumEl.innerHTML = ''; listEl.innerHTML = '';
-        if (emptyEl) emptyEl.hidden = false;
-        if (statusEl) statusEl.textContent = 'Connected · 0 recorded races in this period.';
-        return;
+      const res = await KD.Cloud.fetchLeaderboard(currentPeriod, PAGE_SIZE, currentOffset);
+      const batch = Array.isArray(res.rows) ? res.rows : [];
+      if (append) {
+        const seen = new Set(loadedRows.map((r) => r.id));
+        batch.forEach((r) => { if (!seen.has(r.id)) loadedRows.push(r); });
+      } else {
+        loadedRows = batch;
       }
-      if (emptyEl) emptyEl.hidden = true;
-      renderChampion(champEl, rows[0]);
-      renderPodium(podiumEl, rows.slice(1, 3));
-      renderStandings(listEl, rows.slice(3));
-      if (statusEl) statusEl.textContent = `Live · ${rows.length} driver${rows.length === 1 ? '' : 's'} ranked · Synced ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+      currentOffset = loadedRows.length;
+      hasMore = !!res.hasMore;
+      lastCacheKey = key;
+      lastFetchedAt = Date.now();
+      renderAll(`Live · ${loadedRows.length} driver${loadedRows.length === 1 ? '' : 's'} ranked · Synced ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
     } catch (err) {
+      updateMoreBtn();
       if (statusEl) statusEl.textContent = `Could not reach leaderboard: ${err.message}`;
     }
+  }
+
+  function loadMore() {
+    if (!hasMore) return;
+    refresh({ append: true, force: true });
   }
 
   function startRealtime() {
@@ -243,13 +305,12 @@ window.KeyDrift = window.KeyDrift || {};
     rtChannel = KD.Cloud.Realtime.subscribe('leaderboard-live', {
       pgFilter: { event: '*', schema: 'public', table: 'profiles' }
     });
-    let debounce = null;
     rtChannel.onPostgres(() => {
-      clearTimeout(debounce);
-      debounce = setTimeout(() => {
+      clearTimeout(rtDebounce);
+      rtDebounce = setTimeout(() => {
         const view = document.getElementById('view-leaderboard');
-        if (view && !view.hidden) refresh();
-      }, 900);
+        if (!document.hidden && view && !view.hidden) refresh({ force: true });
+      }, 3000);
     });
   }
 
@@ -258,17 +319,24 @@ window.KeyDrift = window.KeyDrift || {};
     startRealtime();
     pollTimer = setInterval(() => {
       const view = document.getElementById('view-leaderboard');
-      if (!document.hidden && view && !view.hidden) refresh();
-    }, 25000);
+      if (!document.hidden && view && !view.hidden) refresh({ force: true });
+    }, 60000);
   }
   function stopPolling() {
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    if (rtDebounce) { clearTimeout(rtDebounce); rtDebounce = null; }
+    if (rtChannel) { try { rtChannel.leave(); } catch (e) {} rtChannel = null; }
   }
 
   KD.Leaderboard = {
-    refresh,
-    setPeriod(p) { currentPeriod = p; refresh(); },
-    setSort(s) { currentSort = s; refresh(); },
+    refresh: (opts) => refresh(opts || { force: true }),
+    loadMore,
+    setPeriod(p) { currentPeriod = p; currentOffset = 0; refresh({ force: true }); },
+    setSort(s) {
+      currentSort = s;
+      if (loadedRows.length && lastCacheKey === currentPeriod) renderAll();
+      else refresh({ force: true });
+    },
     startPolling,
     stopPolling
   };

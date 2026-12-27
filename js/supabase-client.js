@@ -1,13 +1,14 @@
 /* ══════════════════════════════════════════════════════════════
-   KeyDrift v4.1.0 — js/supabase-client.js
+   KeyDrift v4.2.0 — js/supabase-client.js
    Production-Hardened Supabase GoTrue Auth + PostgREST + Atomic RPCs +
    Native Phoenix Channels WebSocket Realtime Client.
    - Never logs users out on network drops, timeouts, or 5xx errors!
    - 12s AbortController timeout + exponential backoff retry.
    - Serialized refreshPromise mutex (safe rotating refresh tokens).
    - Email validation, typo suggestions, 429 SMTP guidance & resend.
-   - Verified writes (return=representation) + safe PGRST204/42703/PGRST202
-     schema fallbacks for un-migrated v3/v2 databases (is_public, consent_at, font_prefs).
+   - Compact verified writes (select=id,updated_at) + keepalive flush.
+   - Optional dormant Cloudflare Turnstile CAPTCHA token support.
+   - Paginated explicit-column leaderboard queries.
    ══════════════════════════════════════════════════════════════ */
 window.KeyDrift = window.KeyDrift || {};
 
@@ -23,6 +24,14 @@ window.KeyDrift = window.KeyDrift || {};
   }
   function getKey() {
     return String(cfg().SUPABASE_ANON_KEY || '').trim();
+  }
+  function getTurnstileSiteKey() {
+    return String(cfg().TURNSTILE_SITE_KEY || '').trim();
+  }
+  function withCaptcha(bodyObj, captchaToken) {
+    const tok = String(captchaToken || '').trim();
+    if (tok) bodyObj.gotrue_meta_security = { captcha_token: tok };
+    return bodyObj;
   }
 
   function isConfigured() {
@@ -238,13 +247,13 @@ window.KeyDrift = window.KeyDrift || {};
     return raw;
   }
 
-  async function resendConfirmationEmail(email) {
+  async function resendConfirmationEmail(email, captchaToken = '') {
     const v = validateEmail(email);
     if (!v.ok) throw new Error(v.error);
     const redirect = cfg().REDIRECT_URL || (window.location.origin + window.location.pathname);
     await api('/auth/v1/resend', {
       method: 'POST',
-      body: JSON.stringify({ type: 'signup', email: v.email, options: { emailRedirectTo: redirect } })
+      body: JSON.stringify(withCaptcha({ type: 'signup', email: v.email, options: { emailRedirectTo: redirect } }, captchaToken))
     }, false, 0);
     return true;
   }
@@ -261,7 +270,7 @@ window.KeyDrift = window.KeyDrift || {};
     return res === true;
   }
 
-  async function signUp({ displayName, username, email, password }) {
+  async function signUp({ displayName, username, email, password, captchaToken = '' }) {
     const cleanUser = String(username || '').trim().toLowerCase();
     if (!/^[a-z0-9_]{3,20}$/.test(cleanUser)) {
       throw new Error('Username must be 3–20 characters (letters, numbers, underscore only).');
@@ -276,7 +285,7 @@ window.KeyDrift = window.KeyDrift || {};
 
     const data = await api('/auth/v1/signup', {
       method: 'POST',
-      body: JSON.stringify({
+      body: JSON.stringify(withCaptcha({
         email: ev.email,
         password,
         data: {
@@ -285,7 +294,7 @@ window.KeyDrift = window.KeyDrift || {};
           consent_version: 'v4-2026-12',
           consent_at: new Date().toISOString()
         }
-      })
+      }, captchaToken))
     }, false, 0);
 
     if (data && data.access_token) {
@@ -298,11 +307,11 @@ window.KeyDrift = window.KeyDrift || {};
     };
   }
 
-  async function signIn({ email, password }) {
+  async function signIn({ email, password, captchaToken = '' }) {
     if (!email || !password) throw new Error('Enter both your email and password.');
     const data = await api('/auth/v1/token?grant_type=password', {
       method: 'POST',
-      body: JSON.stringify({ email: email.trim(), password })
+      body: JSON.stringify(withCaptcha({ email: email.trim(), password }, captchaToken))
     }, false, 0);
     if (!data || !data.access_token) throw new Error('Login failed. Verify your credentials.');
     data.expires_at = Math.floor(Date.now() / 1000) + (data.expires_in || 3600);
@@ -318,13 +327,13 @@ window.KeyDrift = window.KeyDrift || {};
     saveSession(null);
   }
 
-  async function sendPasswordReset(email) {
+  async function sendPasswordReset(email, captchaToken = '') {
     const ev = validateEmail(email);
     if (!ev.ok) throw new Error(ev.error);
     const redirect = cfg().REDIRECT_URL || (window.location.origin + window.location.pathname);
     await api(`/auth/v1/recover?redirect_to=${encodeURIComponent(redirect)}`, {
       method: 'POST',
-      body: JSON.stringify({ email: ev.email })
+      body: JSON.stringify(withCaptcha({ email: ev.email }, captchaToken))
     }, false, 0);
     return true;
   }
@@ -350,7 +359,7 @@ window.KeyDrift = window.KeyDrift || {};
     return Array.isArray(rows) && rows.length ? rows[0] : null;
   }
 
-  async function saveProfileToCloud(state) {
+  async function saveProfileToCloud(state, opts = {}) {
     const valid = await refreshSessionIfNeeded();
     if (!valid || !valid.user) {
       const e = new Error('Session expired. Sign in to sync profile.');
@@ -394,11 +403,13 @@ window.KeyDrift = window.KeyDrift || {};
       consent_at: state.profile.consentAt || null
     });
 
-    const upsert = (body) => api('/rest/v1/profiles?on_conflict=id', {
+    const keepalive = !!opts.keepalive;
+    const upsert = (body) => api('/rest/v1/profiles?on_conflict=id&select=id,updated_at', {
       method: 'POST',
       headers: { 'Prefer': 'resolution=merge-duplicates,return=representation' },
-      body: JSON.stringify(body)
-    }, true, 1);
+      body: JSON.stringify(body),
+      keepalive
+    }, true, keepalive ? 0 : 1);
 
     let rows;
     let schemaNote = '';
@@ -503,17 +514,29 @@ window.KeyDrift = window.KeyDrift || {};
     return Array.isArray(rows) ? rows : [];
   }
 
-  async function fetchLeaderboard(period = 'all', limit = 50) {
-    if (!isConfigured()) return { configured: false, rows: [] };
+  const LB_PUBLIC_COLS = 'id,username,display_name,avatar,country,selected_vehicle,vehicle_livery,best_wpm,avg_wpm,best_accuracy,total_races,wins,xp,achievements,public_socials';
+
+  async function fetchLeaderboard(period = 'all', limit = 50, offset = 0) {
+    if (!isConfigured()) return { configured: false, rows: [], hasMore: false };
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(limit) || 50)));
+    const safeOffset = Math.max(0, Math.min(10000, Math.floor(Number(offset) || 0)));
     if (period === 'all') {
-      const rows = await api(`/rest/v1/leaderboard_public?order=best_wpm.desc,best_accuracy.desc,wins.desc&limit=${limit}`, { method: 'GET' }, false);
-      return { configured: true, rows: Array.isArray(rows) ? rows : [] };
+      const rows = await api(
+        `/rest/v1/leaderboard_public?select=${LB_PUBLIC_COLS}&order=best_wpm.desc,best_accuracy.desc,wins.desc&limit=${safeLimit}&offset=${safeOffset}`,
+        { method: 'GET' },
+        false
+      );
+      const list = Array.isArray(rows) ? rows : [];
+      return { configured: true, rows: list, hasMore: list.length === safeLimit };
     }
+    const maxRows = Math.min(100, safeOffset + safeLimit);
     const rows = await api('/rest/v1/rpc/get_leaderboard', {
       method: 'POST',
-      body: JSON.stringify({ period, max_rows: limit })
+      body: JSON.stringify({ period, max_rows: maxRows })
     }, false);
-    return { configured: true, rows: Array.isArray(rows) ? rows : [] };
+    const all = Array.isArray(rows) ? rows : [];
+    const page = all.slice(safeOffset, safeOffset + safeLimit);
+    return { configured: true, rows: page, hasMore: maxRows < 100 && all.length >= maxRows };
   }
 
   /* ── Private Multiplayer Room Database Helpers ── */
@@ -858,6 +881,7 @@ window.KeyDrift = window.KeyDrift || {};
 
   KD.Cloud = {
     isConfigured,
+    getTurnstileSiteKey,
     isAuthenticated: () => !!(session && session.access_token && session.user),
     hasCachedSession: () => !!(session && session.refresh_token),
     getUser: () => (session && session.user) || null,
