@@ -10,16 +10,36 @@ window.KeyDrift = window.KeyDrift || {};
   'use strict';
 
   const THEMES = [
-    { id: 'prince-editorial',     name: 'Prince Editorial',     desc: 'Warm paper · serif accents',      themeColor: '#C4552D', swatches: ['#F6F2EA', '#1C1917', '#C4552D'] },
-    { id: 'prince-glassmorphism', name: 'Prince Glassmorphism', desc: 'Frosted light · translucent UI',  themeColor: '#2563EB', swatches: ['#EEF2F7', '#0F172A', '#2E6BD6'] },
-    { id: 'prince-royale',        name: 'Prince Royale',        desc: 'Deep ivory · antique brass gold', themeColor: '#A87D28', swatches: ['#1B1A1F', '#F3EDE0', '#C89B3C'] },
-    { id: 'prince-carbon',        name: 'Prince Carbon',        desc: 'Carbon weave · anodized dark',    themeColor: '#4A4E57', swatches: ['#141518', '#EFECE6', '#8C94A3'] },
-    { id: 'prince-clay',          name: 'Prince Clay',          desc: 'Soft tactile · warm terracotta',  themeColor: '#B85A3A', swatches: ['#F0E7DC', '#2E2622', '#B85A3A'] },
-    { id: 'prince-minimal',       name: 'Prince Minimal',       desc: 'Pure monochrome · zero noise',    themeColor: '#18181B', swatches: ['#FFFFFF', '#18181B', '#52525B'] },
-    { id: 'prince-midnight',      name: 'Prince Midnight',      desc: 'Calm ink blue · silver dial',     themeColor: '#3B82A6', swatches: ['#0E141E', '#E6EEF5', '#6BA4C8'] },
-    { id: 'prince-racing',        name: 'Prince Racing',        desc: 'Motorsport track · crimson apex', themeColor: '#D9413A', swatches: ['#151518', '#F2F0EC', '#D9413A'] },
-    { id: 'prince-mechanical',    name: 'Prince Mechanical',    desc: 'PBT keycaps · olive & cream',     themeColor: '#4D6B4A', swatches: ['#EAE7DD', '#242622', '#4D6B4A'] },
-    { id: 'prince-spatial',       name: 'Prince Spatial',       desc: 'Airy depth · frosted slate',      themeColor: '#4F5D75', swatches: ['#E8EDF2', '#1C2530', '#4F5D75'] }
+    { id: 'prince-royale',        name: 'Prince Royale',        mode: 'dark',  desc: 'Default · charcoal & antique brass gold', themeColor: '#C89B3C', swatches: ['#18171C', '#F3EDE0', '#C89B3C'] },
+    { id: 'royal-ivory',          name: 'Royal Ivory',          mode: 'light', desc: 'Warm ivory · double-framed antique brass', themeColor: '#9A7222', swatches: ['#FAF6ED', '#221D15', '#9A7222'] },
+    { id: 'crown-noir',           name: 'Crown Noir',           mode: 'dark',  desc: 'Deep obsidian · champagne gold glow',     themeColor: '#DAB460', swatches: ['#09090B', '#F5F1E6', '#DAB460'] },
+    { id: 'black-tie',            name: 'Black Tie',            mode: 'dark',  desc: 'Formal onyx · stark white precision',     themeColor: '#0D0E11', swatches: ['#0D0E11', '#FAFAFA', '#FFFFFF'] },
+    { id: 'prince-editorial',     name: 'Editorial Ink',        mode: 'light', desc: 'Warm paper · terracotta serif craft',     themeColor: '#C4552D', swatches: ['#F6F2EA', '#1C1917', '#C4552D'] },
+    { id: 'paper-studio',         name: 'Paper Studio',         mode: 'light', desc: 'Drafting grid · crisp cobalt pen',        themeColor: '#1D4ED8', swatches: ['#F9FAFB', '#111827', '#1D4ED8'] },
+    { id: 'swiss-grid',           name: 'Swiss Grid',           mode: 'light', desc: 'Sharp modernist grid · vermilion ink',    themeColor: '#E1251B', swatches: ['#F5F5F0', '#111111', '#E1251B'] },
+    { id: 'prince-minimal',       name: 'Monochrome Studio',    mode: 'light', desc: 'Pure gallery white · zero noise',         themeColor: '#18181B', swatches: ['#FFFFFF', '#18181B', '#52525B'] },
+    { id: 'prince-carbon',        name: 'Carbon Fiber',         mode: 'dark',  desc: 'Carbon weave · anodized steel mono',      themeColor: '#4A4E57', swatches: ['#121316', '#EFECE6', '#9AA5B8'] },
+    { id: 'prince-mechanical',    name: 'Mechanical Workshop',  mode: 'light', desc: 'PBT keycaps · olive & cream deskmat',     themeColor: '#4D6B4A', swatches: ['#E5E1D6', '#242622', '#4D6B4A'] },
+    { id: 'vintage-terminal',     name: 'Vintage Terminal',     mode: 'dark',  desc: 'Phosphor green CRT · classic scanlines',  themeColor: '#39FF76', swatches: ['#07110B', '#B8FFCF', '#39FF76'] },
+    { id: 'amber-terminal',       name: 'Amber Terminal',       mode: 'dark',  desc: 'Monochrome amber CRT · warm glow',        themeColor: '#FFB020', swatches: ['#120D05', '#FFD580', '#FFB020'] },
+    { id: 'forest-workshop',      name: 'Forest Workshop',      mode: 'dark',  desc: 'Deep botanical pine · sage serif tone',   themeColor: '#7BC991', swatches: ['#111D16', '#EDF3EC', '#7BC991'] },
+    { id: 'copper-forge',         name: 'Copper Forge',         mode: 'dark',  desc: 'Foundry iron · burnished copper edge',    themeColor: '#D97C48', swatches: ['#191311', '#F7ECE6', '#D97C48'] },
+    { id: 'prince-spatial',       name: 'Silver Slate',         mode: 'light', desc: 'Airy frosted slate · spatial depth',      themeColor: '#4F5D75', swatches: ['#E3E8EE', '#1C2530', '#4F5D75'] },
+    { id: 'prince-racing',        name: 'Racing Paddock',       mode: 'dark',  desc: 'Motorsport tarmac · crimson apex',        themeColor: '#D9413A', swatches: ['#141417', '#F2F0EC', '#D9413A'] },
+    { id: 'prince-midnight',      name: 'Midnight Track',       mode: 'dark',  desc: 'Deep ink blue · blueprint lines',         themeColor: '#6BA4C8', swatches: ['#0E141E', '#E6EEF5', '#6BA4C8'] },
+    { id: 'drift-garage',         name: 'Drift Garage',         mode: 'dark',  desc: 'Concrete pit lane · hazard amber',        themeColor: '#F59E0B', swatches: ['#181B20', '#F2F4F7', '#F59E0B'] },
+    { id: 'retro-arcade',         name: 'Retro Arcade',         mode: 'dark',  desc: 'Indigo cabinet · synth coral & cyan',     themeColor: '#FF4F8B', swatches: ['#130F26', '#F7F4FF', '#FF4F8B'] },
+    { id: 'ocean-mist',           name: 'Ocean Mist',           mode: 'light', desc: 'Calm seafoam light · deep teal ink',      themeColor: '#0D9488', swatches: ['#EFF7F6', '#102A2B', '#0D9488'] },
+    { id: 'nord-frost',           name: 'Nord Frost',           mode: 'dark',  desc: 'Arctic slate blue · glacial cyan',        themeColor: '#88C0D0', swatches: ['#2E3440', '#ECEFF4', '#88C0D0'] },
+    { id: 'solarized-light',      name: 'Solarized Light',      mode: 'light', desc: 'Balanced parchment · cerulean blue',      themeColor: '#268BD2', swatches: ['#FDF6E3', '#073642', '#268BD2'] },
+    { id: 'solarized-dark',       name: 'Solarized Dark',       mode: 'dark',  desc: 'Deep teal-slate · low-glare contrast',    themeColor: '#2AA198', swatches: ['#002B36', '#EEE8D5', '#2AA198'] },
+    { id: 'dracula',              name: 'Dracula',              mode: 'dark',  desc: 'Charcoal violet · orchid & mint',         themeColor: '#BD93F9', swatches: ['#282A36', '#F8F8F2', '#BD93F9'] },
+    { id: 'gruvbox',              name: 'Gruvbox',              mode: 'dark',  desc: 'Warm retro groove · mustard & moss',      themeColor: '#FABD2F', swatches: ['#282828', '#EBDBB2', '#FABD2F'] },
+    { id: 'tokyo-night',          name: 'Tokyo Night',          mode: 'dark',  desc: 'Indigo skyline · soft periwinkle',        themeColor: '#7AA2F7', swatches: ['#1A1B26', '#C0CAF5', '#7AA2F7'] },
+    { id: 'sakura-soft',          name: 'Sakura Soft',          mode: 'light', desc: 'Blossom cream · calm dusty rose',         themeColor: '#C24B74', swatches: ['#FDF4F6', '#322129', '#C24B74'] },
+    { id: 'desert-dusk',          name: 'Desert Dusk',          mode: 'light', desc: 'Warm sandstone · terracotta sunset',      themeColor: '#C25E28', swatches: ['#F7EFE5', '#2F2117', '#C25E28'] },
+    { id: 'prince-glassmorphism', name: 'Arctic Glass',         mode: 'light', desc: 'Frosted translucent blur · cobalt glass', themeColor: '#2E6BD6', swatches: ['#E9EFF7', '#0F172A', '#2E6BD6'] },
+    { id: 'prince-clay',          name: 'Clay Workshop',        mode: 'light', desc: 'Soft tactile clay · warm terracotta',     themeColor: '#B85A3A', swatches: ['#EFE6DA', '#2E2622', '#B85A3A'] }
   ];
 
   const UI_FONTS = [

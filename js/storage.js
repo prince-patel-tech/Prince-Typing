@@ -15,16 +15,16 @@ window.KeyDrift = window.KeyDrift || {};
   const BACKUP_KEY = 'keydrift_corrupted_backup';
   const SCHEMA_VERSION = 3;
 
-  const STARTER_VEHICLES = ['mahindra-thar', 'maruti-swift', 'apex-hatch', 'kuro-s14'];
+  const STARTER_VEHICLES = ['mahindra-thar', 'maruti-swift', 'mahindra-scorpio', 'apex-hatch', 'kuro-s14'];
 
   const LEGACY_THEME_MAP = {
     'warm-paper': 'prince-editorial',
     'obsidian-minimal': 'prince-minimal',
     'matcha-desk': 'prince-mechanical',
     'espresso': 'prince-royale',
-    'nord-frost': 'prince-midnight',
+    'nord-frost': 'nord-frost',
     'terminal-mono': 'prince-carbon',
-    'solarized-light': 'prince-clay',
+    'solarized-light': 'solarized-light',
     'carbon-red': 'prince-racing'
   };
 
@@ -38,6 +38,9 @@ window.KeyDrift = window.KeyDrift || {};
         avatar: 'D',
         country: '',
         showCountry: false,
+        isPublic: true,
+        consentVersion: '',
+        consentAt: '',
         xp: 0,
         wins: 0,
         socialLinks: {
@@ -53,12 +56,14 @@ window.KeyDrift = window.KeyDrift || {};
         vehicleCustom: {}
       },
       settings: {
-        theme: 'prince-editorial',
+        theme: 'prince-royale',
         uiFont: 'Inter',
         typingFont: 'JetBrains Mono',
         fontSize: 26,
+        fontWeight: 400,
         lineHeight: 1.75,
         letterSpacing: 0.01,
+        wordSpacing: 0.45,
         caretStyle: 'line',
         smoothCaret: true,
         soundMode: 'mechanical', // ONLY 'mechanical' | 'off'
@@ -69,6 +74,7 @@ window.KeyDrift = window.KeyDrift || {};
         practiceMode: false,
         ghostMode: 'pb',
         reducedMotion: false,
+        fullscreenPref: false,
         examTargetWpm: 35,
         examTolerance: 5,
         lastMode: 'time',
@@ -78,7 +84,10 @@ window.KeyDrift = window.KeyDrift || {};
         lastDifficulty: 'medium',
         lastCategory: 'common',
         lastPunct: false,
-        lastNums: false
+        lastNums: false,
+        favoriteThemes: [],
+        recentThemes: ['prince-royale'],
+        settingsUpdatedAt: ''
       },
       goals: {
         dailyTimeMin: 15,
@@ -101,7 +110,8 @@ window.KeyDrift = window.KeyDrift || {};
       achievements: [],
       weakKeys: {},
       history: [],
-      pendingSyncRaces: []
+      pendingSyncRaces: [],
+      lastSyncedAt: ''
     };
   }
 
@@ -125,7 +135,7 @@ window.KeyDrift = window.KeyDrift || {};
     if (LEGACY_THEME_MAP[themeId] && validThemes.includes(LEGACY_THEME_MAP[themeId])) {
       return LEGACY_THEME_MAP[themeId];
     }
-    return 'prince-editorial';
+    return 'prince-royale';
   }
 
   function resolveSoundMode(s) {
@@ -153,6 +163,9 @@ window.KeyDrift = window.KeyDrift || {};
       avatar: typeof p.avatar === 'string' && p.avatar.trim() ? p.avatar.trim().slice(0, 2).toUpperCase() : uname.charAt(0).toUpperCase(),
       country: typeof p.country === 'string' ? p.country.trim().slice(0, 28) : '',
       showCountry: !!p.showCountry,
+      isPublic: typeof p.isPublic === 'boolean' ? p.isPublic : true,
+      consentVersion: typeof p.consentVersion === 'string' ? p.consentVersion.slice(0, 24) : '',
+      consentAt: typeof p.consentAt === 'string' ? p.consentAt : '',
       xp: num(p.xp, 0, 0, 1e9),
       wins: num(p.wins, 0, 0, 1e7),
       socialLinks: {
@@ -182,8 +195,10 @@ window.KeyDrift = window.KeyDrift || {};
       uiFont: validUiFonts.includes(s.uiFont) ? s.uiFont : 'Inter',
       typingFont: validTypingFonts.includes(s.typingFont) ? s.typingFont : 'JetBrains Mono',
       fontSize: num(s.fontSize, 26, 18, 42),
+      fontWeight: [400, 500, 600, 700].includes(Number(s.fontWeight)) ? Number(s.fontWeight) : 400,
       lineHeight: num(s.lineHeight, 1.75, 1.4, 2.2),
-      letterSpacing: num(s.letterSpacing, 0.01, -0.02, 0.12),
+      letterSpacing: num(s.letterSpacing, 0.01, -0.02, 0.15),
+      wordSpacing: num(s.wordSpacing, 0.45, 0.18, 1.4),
       caretStyle: ['line', 'block', 'underline'].includes(s.caretStyle) ? s.caretStyle : 'line',
       smoothCaret: typeof s.smoothCaret === 'boolean' ? s.smoothCaret : true,
       soundMode: resolveSoundMode(s),
@@ -194,6 +209,7 @@ window.KeyDrift = window.KeyDrift || {};
       practiceMode: !!s.practiceMode,
       ghostMode: ['pb', '40', '60', '80', '100'].includes(String(s.ghostMode)) ? String(s.ghostMode) : 'pb',
       reducedMotion: !!s.reducedMotion,
+      fullscreenPref: !!s.fullscreenPref,
       examTargetWpm: num(s.examTargetWpm, 35, 15, 120),
       examTolerance: num(s.examTolerance, 5, 0.5, 20),
       lastMode: ['time', 'words', 'sentence', 'paragraph', 'quote', 'zen', 'custom', 'exam'].includes(s.lastMode) ? s.lastMode : 'time',
@@ -203,7 +219,10 @@ window.KeyDrift = window.KeyDrift || {};
       lastDifficulty: ['easy', 'medium', 'hard'].includes(s.lastDifficulty) ? s.lastDifficulty : 'medium',
       lastCategory: ['common', 'code', 'business', 'literature'].includes(s.lastCategory) ? s.lastCategory : 'common',
       lastPunct: !!s.lastPunct,
-      lastNums: !!s.lastNums
+      lastNums: !!s.lastNums,
+      favoriteThemes: Array.isArray(s.favoriteThemes) ? Array.from(new Set(s.favoriteThemes.filter((t) => typeof t === 'string'))).slice(0, 30) : [],
+      recentThemes: Array.isArray(s.recentThemes) ? Array.from(new Set(s.recentThemes.filter((t) => typeof t === 'string'))).slice(0, 8) : ['prince-royale'],
+      settingsUpdatedAt: typeof s.settingsUpdatedAt === 'string' ? s.settingsUpdatedAt : ''
     };
 
     const g = safeObj(raw.goals);
@@ -243,6 +262,7 @@ window.KeyDrift = window.KeyDrift || {};
 
     if (Array.isArray(raw.history)) base.history = raw.history.slice(0, 100).filter((x) => x && typeof x === 'object');
     if (Array.isArray(raw.pendingSyncRaces)) base.pendingSyncRaces = raw.pendingSyncRaces.slice(0, 50);
+    base.lastSyncedAt = typeof raw.lastSyncedAt === 'string' ? raw.lastSyncedAt : '';
 
     base.schemaVersion = SCHEMA_VERSION;
     return base;

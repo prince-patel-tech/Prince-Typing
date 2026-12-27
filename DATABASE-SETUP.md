@@ -1,18 +1,20 @@
-# KeyDrift v3.0.0 — Supabase Database, Security & Multiplayer Setup Guide
+# KeyDrift v4.0.0 — Supabase Database, Security & Multiplayer Setup Guide
 
-Follow these steps once to activate **real user authentication**, **cross-device sync**, **atomic global leaderboard**, **account deletion**, and **real private friend multiplayer racing** in KeyDrift.
+Follow these steps once to activate **real user authentication**, **cross-device sync**, **atomic global leaderboard**, **account deletion**, **DPDP/privacy consent tracking**, and **real private friend multiplayer racing** in KeyDrift.
 
 > **Security Rule:** NEVER paste your Supabase `service_role` key or database password into `config/supabase-config.js` or any frontend file. Only the public **Project URL** and **anon (publishable) key** belong in the browser. `js/supabase-client.js` even includes a runtime block that rejects JWTs whose payload role is `service_role`.
 
 ---
 
-## Step 1 — Run the SQL Schema
+## Step 1 — Run the SQL Schema & v4 Upgrade Migration
 
 1. Open your **Supabase Dashboard** → **SQL Editor** → **New Query**.
-2. Paste the **entire contents** of `supabase/schema.sql` and click **Run**.
-3. This script is safe to re-run (upgrades existing v2 databases in place) and sets up:
-   - **`public.profiles`** (adds `wins`, `avg_wpm`, `font_prefs`; defaults `selected_vehicle` to `'mahindra-thar'` and `theme` to `'prince-editorial'`).
-   - **`public.races`** (adds `client_race_id` UUID unique index for duplicate-submission protection and `room_id`).
+2. For a **fresh database**, paste the **entire contents** of `supabase/schema.sql` and click **Run** (already includes all v4.0.0 upgrades).
+3. For an **existing v3 database**, run `supabase/migrations/004_v4_upgrade.sql` inside the SQL Editor (safe and idempotent).
+4. Together these set up:
+   - **`public.profiles`** (adds `is_public`, `consent_version`, `consent_at`, `wins`, `avg_wpm`, `font_prefs`; defaults `selected_vehicle` to `'mahindra-thar'`, `unlocked_vehicles` to include `'mahindra-scorpio'`, and `theme` to `'prince-royale'`).
+   - **`public.races`** (adds `client_race_id` UUID unique index, `room_id`, and `trg_races_rate_limit` 8-second anti-spam cooldown trigger).
+   - **Balanced XP trigger (`sync_profile_after_race`)**: requires `>= 30 chars` and `>= 10s` per race, applies difficulty multipliers (`easy 0.85x`, `medium 1.0x`, `hard 1.25x`), PB/exam/daily bonuses, and caps XP per race at `180`.
    - **`public.rooms`**, **`public.room_participants`**, **`public.room_invitations`** for real private multiplayer.
    - **Row Level Security (RLS)** on ALL 5 tables so users can only access/modify their own private records, room participants can only see members of rooms they joined, and invitations are visible only to sender & recipient.
    - **Anti-Cheat Trigger (`protect_profile_server_stats`)**: prevents clients from forging `wins`, `xp`, `best_wpm`, or `total_races` via direct REST PATCH requests.
@@ -48,9 +50,10 @@ window.KEYDRIFT_CONFIG = {
 ## Step 3 — Configure Authentication Redirect URLs
 
 In **Supabase Dashboard → Authentication → URL Configuration**:
-- Set **Site URL** to your deployed HTTPS URL (e.g., `https://prince-typing-project.vercel.app`).
+- Set **Site URL** to your deployed HTTPS URL (e.g., `https://prince-patel-tech.github.io/Prince-Typing/`).
 - Add **Redirect URLs** for password reset & email confirmation:
-  - `https://your-deployed-domain.vercel.app`
+  - `https://prince-patel-tech.github.io/Prince-Typing/`
+  - `https://your-custom-domain.example/` (when configured — see `DOMAIN-SETUP.md`)
   - `http://127.0.0.1:5500` (for local testing)
 
 *(Optional)* For instant testing without email confirmation friction, you can temporarily disable *Confirm email* under **Authentication → Providers → Email**. Keep it enabled for public production.

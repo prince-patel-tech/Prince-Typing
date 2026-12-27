@@ -1,5 +1,5 @@
 /* ══════════════════════════════════════════════════════════════
-   KeyDrift v3.0.0 — js/app.js
+   KeyDrift v4.0.0 — js/app.js
    Complete application controller: root-cause fixed typing engine,
    10 Prince themes + live hover/tap preview, Font Studio, 2-option
    mechanical/off sound, Mahindra Thar & Maruti Swift garage,
@@ -30,6 +30,9 @@
   let waitingWorker = null;
   let deferredInstallPrompt = null;
   let cloudSaveTimer = null;
+  let themeFilter = 'all';
+  let themeSearchQuery = '';
+  let syncStatusText = 'Not synced yet';
 
   // Garage state
   let garageCat = 'all';
@@ -64,14 +67,36 @@
   }
   function setFocusMode(on) { document.body.classList.toggle('is-typing-focus', !!on); }
 
-  /* ── Debounced Cloud Sync ── */
+  /* ── Debounced Timestamp-Aware Cloud Sync ── */
+  function formatSyncTime(iso) {
+    if (!iso) return 'Not synced yet';
+    try { return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
+    catch (e) { return 'Synced'; }
+  }
+  function setSyncLabel(msg) {
+    syncStatusText = msg;
+    const el = $('#settings-sync-time');
+    if (el) el.textContent = msg;
+  }
+  function markSettingsChanged() {
+    state.settings.settingsUpdatedAt = new Date().toISOString();
+    markSettingsChanged();
+  }
   function scheduleCloudSave() {
     KD.Storage.save();
     if (!KD.Cloud.isConfigured() || !KD.Cloud.isAuthenticated()) return;
+    setSyncLabel('Syncing changes…');
     clearTimeout(cloudSaveTimer);
-    cloudSaveTimer = setTimeout(() => {
-      KD.Cloud.saveProfileToCloud(state).catch(() => {});
-    }, 800);
+    cloudSaveTimer = setTimeout(async () => {
+      try {
+        await KD.Cloud.saveProfileToCloud(state);
+        state.lastSyncedAt = new Date().toISOString();
+        KD.Storage.save();
+        setSyncLabel(`Last synced: ${formatSyncTime(state.lastSyncedAt)}`);
+      } catch (e) {
+        setSyncLabel('Sync pending — retry when online');
+      }
+    }, 650);
   }
 
   async function flushPendingRaces() {
@@ -92,6 +117,7 @@
       updateAuthUI();
       return false;
     }
+    setSyncLabel('Synchronizing…');
     try {
       await flushPendingRaces();
       const remote = await KD.Cloud.fetchOwnProfile();
@@ -102,6 +128,7 @@
         state.profile.avatar = remote.avatar || state.profile.avatar;
         state.profile.country = remote.country || '';
         state.profile.showCountry = !!remote.show_country;
+        if (typeof remote.is_public === 'boolean') state.profile.isPublic = remote.is_public;
         state.profile.xp = Math.max(state.profile.xp, Number(remote.xp) || 0);
         state.profile.wins = Math.max(state.profile.wins || 0, Number(remote.wins) || 0);
         if (remote.social_links) state.profile.socialLinks = Object.assign(state.profile.socialLinks, remote.social_links);
@@ -110,14 +137,23 @@
         if (Array.isArray(remote.unlocked_vehicles)) {
           state.garage.unlockedVehicles = Array.from(new Set([...KD.Storage.STARTER_VEHICLES, ...state.garage.unlockedVehicles, ...remote.unlocked_vehicles]));
         }
-        if (remote.theme) state.settings.theme = KD.Storage.resolveThemeId(remote.theme);
-        if (remote.settings && typeof remote.settings === 'object') {
-          state.settings = Object.assign({}, state.settings, remote.settings);
-          state.settings.theme = KD.Storage.resolveThemeId(remote.theme || remote.settings.theme);
+
+        // Prevent stale cloud settings from overwriting newer local edits!
+        const localTs = Date.parse(state.settings.settingsUpdatedAt || '') || 0;
+        const remoteTs = Date.parse((remote.settings && remote.settings.settingsUpdatedAt) || remote.updated_at || '') || 0;
+        if (localTs > remoteTs && localTs > 0) {
+          await KD.Cloud.saveProfileToCloud(state);
+        } else {
+          if (remote.theme) state.settings.theme = KD.Storage.resolveThemeId(remote.theme);
+          if (remote.settings && typeof remote.settings === 'object') {
+            state.settings = Object.assign({}, state.settings, remote.settings);
+            state.settings.theme = KD.Storage.resolveThemeId(remote.theme || remote.settings.theme);
+          }
+          if (remote.font_prefs && typeof remote.font_prefs === 'object') {
+            Object.assign(state.settings, remote.font_prefs);
+          }
         }
-        if (remote.font_prefs && typeof remote.font_prefs === 'object') {
-          Object.assign(state.settings, remote.font_prefs);
-        }
+
         if (remote.goals && typeof remote.goals === 'object') state.goals = Object.assign({}, state.goals, remote.goals);
         if (Array.isArray(remote.achievements)) state.achievements = Array.from(new Set([...state.achievements, ...remote.achievements]));
         state.stats.personalBestWpm = Math.max(state.stats.personalBestWpm, Number(remote.best_wpm) || 0);
@@ -126,15 +162,43 @@
         state.stats.totalWords = Math.max(state.stats.totalWords, Number(remote.total_words) || 0);
         state.stats.totalTimeSec = Math.max(state.stats.totalTimeSec, Number(remote.total_time_sec) || 0);
         state.stats.streak = Math.max(state.stats.streak, Number(remote.streak) || 0);
+        state.lastSyncedAt = new Date().toISOString();
         KD.Storage.save();
         applyStateToUI();
+        setSyncLabel(`Last synced: ${formatSyncTime(state.lastSyncedAt)}`);
       }
       KD.Multiplayer.connectLobby();
       updateAuthUI();
       return true;
     } catch (e) {
+      setSyncLabel('Sync failed — local cache preserved');
       updateAuthUI();
       return false;
+    }
+  }
+
+  /* ── Explicit Fullscreen Focus Mode (with iOS CSS Fallback) ── */
+  function isFocusFullscreen() {
+    return document.body.classList.contains('is-fullscreen-focus');
+  }
+  function setFocusFullscreen(enable) {
+    document.body.classList.toggle('is-fullscreen-focus', !!enable);
+    const btn = $('#btn-focus-mode');
+    if (btn) {
+      btn.setAttribute('aria-pressed', String(!!enable));
+      btn.classList.toggle('active', !!enable);
+    }
+    if (enable) {
+      const el = document.documentElement;
+      if (el.requestFullscreen && !document.fullscreenElement) {
+        el.requestFullscreen().catch(() => {});
+      }
+      setTimeout(() => { KD.TypingEngine.refreshCaret(); KD.TypingEngine.focusInput(); }, 80);
+    } else {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+      setTimeout(() => KD.TypingEngine.refreshCaret(), 80);
     }
   }
 
@@ -176,6 +240,23 @@
     $('#header-username').textContent = signed ? (state.profile.displayName || state.profile.username) : (state.profile.displayName !== 'Driver' ? state.profile.displayName : 'Sign In');
     $('#header-level').textContent = `Lv ${lvl.level}`;
     $('#header-sync-dot').classList.toggle('online', signed);
+
+    const syncEl = $('#settings-sync-time');
+    if (syncEl) {
+      if (signed) {
+        syncEl.textContent = syncStatusText && syncStatusText !== 'Not synced yet'
+          ? syncStatusText
+          : `Last synced: ${formatSyncTime(state.lastSyncedAt)}`;
+      } else {
+        syncEl.textContent = 'Local device storage active (sign in for cloud sync)';
+      }
+    }
+    const iosNote = $('#ios-install-note');
+    if (iosNote) {
+      const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent || '');
+      const isStandalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+      iosNote.hidden = !(isIos && !isStandalone);
+    }
 
     const badge = $('#settings-cloud-badge');
     const desc = $('#settings-cloud-desc');
@@ -251,18 +332,31 @@
     );
   }
 
-  /* ── 10 Prince Themes + Live Preview ── */
+  /* ── 30 Professional Themes + Search, Filters, Favorites & Recent ── */
   function showPreviewBar(themeObj) {
     $('#preview-theme-name').textContent = themeObj.name;
     $('#theme-preview-bar').hidden = false;
   }
   function hidePreviewBar() { $('#theme-preview-bar').hidden = true; }
+  function recordRecentTheme(themeId) {
+    const rec = Array.isArray(state.settings.recentThemes) ? state.settings.recentThemes : [];
+    state.settings.recentThemes = [themeId, ...rec.filter((x) => x !== themeId)].slice(0, 8);
+  }
+  function toggleFavoriteTheme(themeId) {
+    const favs = new Set(Array.isArray(state.settings.favoriteThemes) ? state.settings.favoriteThemes : []);
+    if (favs.has(themeId)) favs.delete(themeId);
+    else favs.add(themeId);
+    state.settings.favoriteThemes = Array.from(favs);
+    markSettingsChanged();
+    renderThemeControls();
+  }
   function commitTheme(themeId) {
     const chosen = KD.Settings.applyTheme(themeId);
     state.settings.theme = chosen.id;
+    recordRecentTheme(chosen.id);
     KD.Settings.clearPreview(chosen.id);
     hidePreviewBar();
-    scheduleCloudSave();
+    markSettingsChanged();
     renderThemeControls();
     if (!$('#result-panel').hidden && lastResult) KD.Stats.drawResultChart($('#result-chart'), lastResult.timeline);
     showToast(`Theme applied: ${chosen.name}`);
@@ -276,10 +370,23 @@
   function isCoarsePointer() {
     return window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
   }
+  function getFilteredThemes() {
+    const q = themeSearchQuery.trim().toLowerCase();
+    const favs = new Set(state.settings.favoriteThemes || []);
+    const rec = state.settings.recentThemes || [];
+    let list = KD.Data.THEMES.slice();
+    if (themeFilter === 'light') list = list.filter((t) => t.mode === 'light');
+    else if (themeFilter === 'dark') list = list.filter((t) => t.mode === 'dark');
+    else if (themeFilter === 'favorites') list = list.filter((t) => favs.has(t.id));
+    else if (themeFilter === 'recent') list = rec.map((id) => KD.Data.THEMES.find((t) => t.id === id)).filter(Boolean);
+    if (q) list = list.filter((t) => t.name.toLowerCase().includes(q) || t.desc.toLowerCase().includes(q) || t.id.toLowerCase().includes(q));
+    return list;
+  }
 
   function renderThemeControls() {
     const pop = $('#theme-popover');
     const grid = $('#settings-theme-grid');
+    const favs = new Set(state.settings.favoriteThemes || []);
     if (pop) {
       pop.innerHTML = '';
       KD.Data.THEMES.forEach((t) => {
@@ -315,8 +422,21 @@
     }
 
     if (grid) {
+      $$('#theme-filter-group [data-tfilter]').forEach((b) => b.classList.toggle('active', b.dataset.tfilter === themeFilter));
       grid.innerHTML = '';
-      KD.Data.THEMES.forEach((t) => {
+      const filtered = getFilteredThemes();
+      if (!filtered.length) {
+        const empty = document.createElement('div');
+        empty.className = 'theme-empty-note';
+        empty.textContent = themeFilter === 'favorites'
+          ? 'No favorite themes yet. Click ★ on any theme to bookmark it.'
+          : 'No themes match your search.';
+        grid.appendChild(empty);
+      }
+      filtered.forEach((t) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'theme-card-wrap';
+
         const b = document.createElement('button');
         b.type = 'button';
         const isPrev = KD.Settings.getPreviewId() === t.id;
@@ -325,7 +445,7 @@
         t.swatches.forEach((c) => { const i = document.createElement('i'); i.style.background = c; sw.appendChild(i); });
         const cp = document.createElement('span'); cp.className = 'theme-card-copy';
         const nm = document.createElement('strong'); nm.textContent = t.name + (state.settings.theme === t.id ? ' ✓' : '');
-        const ds = document.createElement('small'); ds.textContent = t.desc;
+        const ds = document.createElement('small'); ds.textContent = `${t.mode === 'dark' ? 'Dark' : 'Light'} · ${t.desc}`;
         cp.appendChild(nm); cp.appendChild(ds);
         b.appendChild(sw); b.appendChild(cp);
 
@@ -348,7 +468,22 @@
             commitTheme(t.id);
           }
         });
-        grid.appendChild(b);
+
+        const favBtn = document.createElement('button');
+        favBtn.type = 'button';
+        const isFav = favs.has(t.id);
+        favBtn.className = 'theme-fav-btn' + (isFav ? ' is-fav' : '');
+        favBtn.textContent = isFav ? '★' : '☆';
+        favBtn.title = isFav ? 'Remove from favorites' : 'Add to favorites';
+        favBtn.setAttribute('aria-label', `${isFav ? 'Remove' : 'Add'} ${t.name} favorite`);
+        favBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          toggleFavoriteTheme(t.id);
+        });
+
+        wrap.appendChild(b);
+        wrap.appendChild(favBtn);
+        grid.appendChild(wrap);
       });
       grid.onpointerleave = () => {
         if (!isCoarsePointer() && KD.Settings.isPreviewing()) {
@@ -550,7 +685,7 @@
         b.type = 'button';
         b.className = 'seg-btn' + (activeTime === sec ? ' active' : '');
         b.textContent = `${sec}s`;
-        b.addEventListener('click', () => { activeTime = sec; state.settings.lastTime = sec; activeContext = null; scheduleCloudSave(); startSession(); });
+        b.addEventListener('click', () => { activeTime = sec; state.settings.lastTime = sec; activeContext = null; markSettingsChanged(); startSession(); });
         grp.appendChild(b);
       });
     } else if (activeMode === 'words') {
@@ -559,7 +694,7 @@
         b.type = 'button';
         b.className = 'seg-btn' + (activeWords === cnt ? ' active' : '');
         b.textContent = String(cnt);
-        b.addEventListener('click', () => { activeWords = cnt; state.settings.lastWords = cnt; activeContext = null; scheduleCloudSave(); startSession(); });
+        b.addEventListener('click', () => { activeWords = cnt; state.settings.lastWords = cnt; activeContext = null; markSettingsChanged(); startSession(); });
         grp.appendChild(b);
       });
     } else if (activeMode === 'exam') {
@@ -716,10 +851,16 @@
       if (state.weakKeys[ch].recent.length > 20) state.weakKeys[ch].recent.shift();
     }
 
-    const earnedXp = KD.Stats.computeXp(res);
+    const prevLevel = KD.Stats.levelFromXp(state.profile.xp).level;
+    const prevPb = state.stats.personalBestWpm || 0;
+    const isNewPb = res.netWpm > prevPb && res.accuracy >= 80 && res.totalTyped >= 30 && res.elapsedSec >= 10;
+    const xpInput = Object.assign({}, res, { isNewPb });
+    const earnedXp = KD.Stats.computeXp(xpInput);
     state.profile.xp += earnedXp;
+    const newLevel = KD.Stats.levelFromXp(state.profile.xp).level;
 
     let unlockedNow = false;
+    let newAchs = [];
     let syncedCloud = false;
     const mpRoom = res.multiplayer ? KD.Multiplayer.getCurrentRoom() : null;
 
@@ -730,7 +871,7 @@
       state.stats.totalChars += res.totalTyped;
       state.stats.totalTimeSec += Math.round(res.elapsedSec);
       KD.Stats.updateStreak(state.stats, today);
-      if (res.netWpm > state.stats.personalBestWpm && res.accuracy >= 80) {
+      if (res.netWpm > state.stats.personalBestWpm && res.accuracy >= 80 && res.totalTyped >= 15 && res.elapsedSec >= 5) {
         state.stats.personalBestWpm = res.netWpm;
         state.stats.pbHistory = res.timeline.slice(0, 240);
       }
@@ -743,10 +884,49 @@
       }
 
       unlockedNow = syncUnlockedVehicles();
-      const newAchs = KD.Stats.evaluateAchievements(state, res);
+      newAchs = KD.Stats.evaluateAchievements(state, res);
       if (unlockedNow || newAchs.length) {
         KD.Sound.playUnlock();
         showToast(unlockedNow ? 'New vehicle unlocked in Garage!' : `Badge unlocked: ${KD.Data.ACHIEVEMENTS.find((a) => a.id === newAchs[0]).name}`);
+      }
+
+      // Trigger subtle celebration ONLY on real milestones (never ordinary keystrokes)
+      if (KD.Celebration && KD.Celebration.trigger) {
+        const livery = KD.Vehicles.getLivery(state.garage.selectedVehicle, state.garage.vehicleCustom);
+        if (unlockedNow) {
+          KD.Celebration.trigger({
+            title: 'New Vehicle Unlocked!',
+            subtitle: 'Check your Garage to equip it on the Drift Track.',
+            icon: '🚗',
+            vehicleId: state.garage.selectedVehicle,
+            livery
+          });
+        } else if (newLevel > prevLevel) {
+          KD.Celebration.trigger({
+            title: `Level ${newLevel} Reached!`,
+            subtitle: `+${earnedXp} XP earned this race.`,
+            icon: '⭐',
+            vehicleId: state.garage.selectedVehicle,
+            livery
+          });
+        } else if (isNewPb && prevPb > 0) {
+          KD.Celebration.trigger({
+            title: `New Personal Best: ${res.netWpm} WPM!`,
+            subtitle: `Beat previous record of ${prevPb} WPM at ${res.accuracy.toFixed(1)}% accuracy.`,
+            icon: '🏆',
+            vehicleId: state.garage.selectedVehicle,
+            livery
+          });
+        } else if (newAchs.length) {
+          const achObj = KD.Data.ACHIEVEMENTS.find((a) => a.id === newAchs[0]);
+          KD.Celebration.trigger({
+            title: `Achievement Unlocked!`,
+            subtitle: achObj ? achObj.name : 'Milestone complete',
+            icon: '🏅',
+            vehicleId: state.garage.selectedVehicle,
+            livery
+          });
+        }
       }
 
       const raceRecord = {
@@ -770,9 +950,12 @@
         try {
           await KD.Cloud.submitRaceResult(raceRecord);
           await KD.Cloud.saveProfileToCloud(state);
+          state.lastSyncedAt = new Date().toISOString();
+          setSyncLabel(`Last synced: ${formatSyncTime(state.lastSyncedAt)}`);
           syncedCloud = true;
         } catch (e) {
           state.pendingSyncRaces.push(raceRecord);
+          setSyncLabel('Race queued — retrying sync when online');
         }
       }
     }
@@ -926,6 +1109,10 @@
     $('#stats-level-line').textContent = `Level ${lvl.level} · ${lvl.inLevel} / ${lvl.needed} XP (${lvl.xp} total)`;
     $('#stats-xp-fill').style.width = `${lvl.pct}%`;
     $('#stats-streak-pill').textContent = `Streak: ${state.stats.streak || 0} day${state.stats.streak === 1 ? '' : 's'}`;
+    const remEl = $('#stats-xp-remaining');
+    if (remEl) remEl.textContent = `${lvl.remaining} XP to Level ${lvl.nextLevel}`;
+    const msEl = $('#stats-next-milestone');
+    if (msEl && lvl.nextMilestone) msEl.textContent = `Next milestone: Lv ${lvl.nextMilestone.level} — ${lvl.nextMilestone.reward}`;
 
     const hist = state.history || [];
     const avgWpm = KD.Stats.computeAvgWpm(hist);
@@ -1002,17 +1189,41 @@
     $('#btn-sound-off').classList.toggle('active', mode === 'off');
   }
 
+  function matchSpacingPreset(val, presets, tol) {
+    const num = Number(val);
+    for (const [k, v] of Object.entries(presets)) {
+      if (Math.abs(num - v) <= tol) return k;
+    }
+    return 'custom';
+  }
+
+  function renderSpacingPresets() {
+    const csVal = state.settings.letterSpacing ?? 0.01;
+    const wsVal = state.settings.wordSpacing ?? 0.45;
+    const csActive = matchSpacingPreset(csVal, KD.Settings.CHAR_SPACING_PRESETS, 0.002);
+    const wsActive = matchSpacingPreset(wsVal, KD.Settings.WORD_SPACING_PRESETS, 0.01);
+    $$('#char-spacing-presets [data-cs]').forEach((b) => b.classList.toggle('active', b.dataset.cs === csActive));
+    $$('#word-spacing-presets [data-ws]').forEach((b) => b.classList.toggle('active', b.dataset.ws === wsActive));
+  }
+
   function renderSettingsView() {
     const s = state.settings;
     renderThemeControls();
     $('#set-vfx').checked = s.visualEffects !== false;
     $('#set-reduced-motion').checked = !!s.reducedMotion;
+    if ($('#set-fullscreen-pref')) $('#set-fullscreen-pref').checked = !!s.fullscreenPref;
 
     $('#set-ui-font').value = s.uiFont || 'Inter';
     $('#set-typing-font').value = s.typingFont || 'JetBrains Mono';
     $('#set-font-size').value = String(s.fontSize || 26); $('#val-font-size').textContent = `${s.fontSize || 26}px`;
+    if ($('#set-font-weight')) $('#set-font-weight').value = String(s.fontWeight || 400);
     $('#set-line-height').value = String(s.lineHeight || 1.75); $('#val-line-height').textContent = String(Number(s.lineHeight || 1.75).toFixed(2));
     $('#set-letter-spacing').value = String(s.letterSpacing ?? 0.01); $('#val-letter-spacing').textContent = `${Number(s.letterSpacing ?? 0.01).toFixed(3)}em`;
+    if ($('#set-word-spacing')) {
+      $('#set-word-spacing').value = String(s.wordSpacing ?? 0.45);
+      $('#val-word-spacing').textContent = `${Number(s.wordSpacing ?? 0.45).toFixed(2)}em`;
+    }
+    renderSpacingPresets();
     $$('#set-caret-group [data-caret]').forEach((b) => b.classList.toggle('active', b.dataset.caret === s.caretStyle));
     $('#set-smooth-caret').checked = !!s.smoothCaret;
 
@@ -1027,9 +1238,13 @@
     $('#set-exam-wpm').value = String(s.examTargetWpm);
     $('#set-exam-tol').value = String(s.examTolerance);
 
+    const vehObj = KD.Vehicles.vehicleById(state.garage.selectedVehicle);
+    if ($('#settings-vehicle-name')) $('#settings-vehicle-name').textContent = vehObj.name;
+
     const p = state.profile;
     $('#set-display-name').value = p.displayName || '';
     $('#set-username').value = p.username || '';
+    if ($('#set-is-public')) $('#set-is-public').checked = p.isPublic !== false;
     $('#set-country').value = p.country || '';
     $('#set-show-country').checked = !!p.showCountry;
     $('#soc-ig-url').value = p.socialLinks.instagram.url || ''; $('#soc-ig-pub').checked = !!p.socialLinks.instagram.public;
@@ -1085,14 +1300,26 @@
     $('#form-signup').addEventListener('submit', async (e) => {
       e.preventDefault();
       if (!KD.Cloud.isConfigured()) { showAuthMsg('err', 'Add Supabase URL and anon key to config/supabase-config.js first.'); return; }
+      const pw = $('#signup-password').value;
+      const pwc = $('#signup-password-confirm') ? $('#signup-password-confirm').value : pw;
+      if (pw !== pwc) { showAuthMsg('err', 'Passwords do not match. Please re-enter carefully.'); return; }
+      if ($('#consent-terms') && !$('#consent-terms').checked) {
+        showAuthMsg('err', 'Please agree to the Privacy Policy, Terms & Community Guidelines.'); return;
+      }
+      if ($('#consent-leaderboard') && !$('#consent-leaderboard').checked) {
+        showAuthMsg('err', 'Please acknowledge public leaderboard visibility (you can switch to Private in Settings).'); return;
+      }
       const btn = $('#btn-signup-submit'); btn.disabled = true; btn.textContent = 'Creating…';
       try {
         const res = await KD.Cloud.signUp({
           displayName: $('#signup-name').value,
           username: $('#signup-username').value,
           email: $('#signup-email').value,
-          password: $('#signup-password').value
+          password: pw
         });
+        state.profile.consentVersion = 'v4-2026-12';
+        state.profile.consentAt = new Date().toISOString();
+        KD.Storage.save();
         if (res.needsEmailConfirm) {
           showAuthMsg('ok', 'Account created! Check your email to confirm, then log in.');
         } else {
@@ -1156,15 +1383,15 @@
       activeMode = b.dataset.mode; state.settings.lastMode = activeMode;
       if (activeMode === 'exam' && ![60, 180, 300, 600, 900].includes(activeTime)) activeTime = 300;
       if (activeMode === 'time' && ![15, 30, 60, 120].includes(activeTime)) activeTime = state.settings.lastTime || 30;
-      activeContext = null; scheduleCloudSave(); startSession();
+      activeContext = null; markSettingsChanged(); startSession();
     }));
     $$('[data-lang]').forEach((b) => b.addEventListener('click', () => {
-      activeLang = b.dataset.lang; state.settings.lastLang = activeLang; activeContext = null; scheduleCloudSave(); startSession();
+      activeLang = b.dataset.lang; state.settings.lastLang = activeLang; activeContext = null; markSettingsChanged(); startSession();
     }));
-    $('#select-category').addEventListener('change', (e) => { activeCategory = e.target.value; state.settings.lastCategory = activeCategory; activeContext = null; scheduleCloudSave(); startSession(); });
-    $('#select-difficulty').addEventListener('change', (e) => { activeDifficulty = e.target.value; state.settings.lastDifficulty = activeDifficulty; activeContext = null; scheduleCloudSave(); startSession(); });
-    $('#btn-mod-punct').addEventListener('click', () => { activePunct = !activePunct; state.settings.lastPunct = activePunct; activeContext = null; scheduleCloudSave(); startSession(); });
-    $('#btn-mod-nums').addEventListener('click', () => { activeNums = !activeNums; state.settings.lastNums = activeNums; activeContext = null; scheduleCloudSave(); startSession(); });
+    $('#select-category').addEventListener('change', (e) => { activeCategory = e.target.value; state.settings.lastCategory = activeCategory; activeContext = null; markSettingsChanged(); startSession(); });
+    $('#select-difficulty').addEventListener('change', (e) => { activeDifficulty = e.target.value; state.settings.lastDifficulty = activeDifficulty; activeContext = null; markSettingsChanged(); startSession(); });
+    $('#btn-mod-punct').addEventListener('click', () => { activePunct = !activePunct; state.settings.lastPunct = activePunct; activeContext = null; markSettingsChanged(); startSession(); });
+    $('#btn-mod-nums').addEventListener('click', () => { activeNums = !activeNums; state.settings.lastNums = activeNums; activeContext = null; markSettingsChanged(); startSession(); });
     $('#btn-context-exit').addEventListener('click', () => { activeContext = null; startSession(); });
 
     $('#custom-text-input').addEventListener('input', (e) => {
@@ -1177,7 +1404,7 @@
     });
     ['#exam-passage-select', '#exam-target-wpm', '#exam-tolerance', '#exam-backspace-lock'].forEach((s) => $(s).addEventListener('change', () => { if (activeMode === 'exam') startSession(); }));
     $('#ghost-select').addEventListener('change', (e) => {
-      state.settings.ghostMode = e.target.value; scheduleCloudSave();
+      state.settings.ghostMode = e.target.value; markSettingsChanged();
       KD.RaceEngine.setGhost(e.target.value, state.stats.personalBestWpm);
       KD.RaceEngine.update(Object.assign({}, KD.TypingEngine.getSnapshot(), { active: KD.TypingEngine.isActive() }));
     });
@@ -1194,7 +1421,17 @@
       KD.Settings.applyAll(state.settings); scheduleCloudSave(); KD.TypingEngine.focusInput();
     });
     $('#btn-toggle-practice').addEventListener('click', () => {
-      state.settings.practiceMode = !state.settings.practiceMode; scheduleCloudSave(); startSession();
+      state.settings.practiceMode = !state.settings.practiceMode; markSettingsChanged(); startSession();
+    });
+    if ($('#btn-focus-mode')) $('#btn-focus-mode').addEventListener('click', () => setFocusFullscreen(!isFocusFullscreen()));
+    if ($('#btn-exit-focus')) $('#btn-exit-focus').addEventListener('click', () => setFocusFullscreen(false));
+    document.addEventListener('fullscreenchange', () => {
+      if (!document.fullscreenElement && isFocusFullscreen()) {
+        document.body.classList.remove('is-fullscreen-focus');
+        const fb = $('#btn-focus-mode');
+        if (fb) { fb.setAttribute('aria-pressed', 'false'); fb.classList.remove('active'); }
+        setTimeout(() => KD.TypingEngine.refreshCaret(), 60);
+      }
     });
     $('#btn-restart').addEventListener('click', () => startSession());
     $('#btn-zen-finish').addEventListener('click', () => KD.TypingEngine.finishTest());
@@ -1213,6 +1450,11 @@
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) return;
       if (!$('#modal-auth').hidden || !$('#modal-confirm').hidden) {
         if (e.key === 'Escape') { $('#modal-auth').hidden = true; closeConfirm(); }
+        return;
+      }
+      if (e.key === 'Escape' && isFocusFullscreen()) {
+        e.preventDefault();
+        setFocusFullscreen(false);
         return;
       }
       if (activeView === 'type' && !$('#result-panel').hidden && !KD.Multiplayer.isInActiveRace()) {
@@ -1297,56 +1539,177 @@
       scheduleCloudSave(); renderStatsView(); showToast('Goals saved.');
     });
 
-    // Settings: Visuals & Font Studio
-    $('#set-vfx').addEventListener('change', (e) => { state.settings.visualEffects = e.target.checked; KD.Settings.applyAll(state.settings); KD.RaceEngine.setVisualEffects(e.target.checked); scheduleCloudSave(); });
-    $('#set-reduced-motion').addEventListener('change', (e) => { state.settings.reducedMotion = e.target.checked; KD.Settings.applyAll(state.settings); scheduleCloudSave(); });
+    // Settings: Theme Studio Filters & Search
+    $$('#theme-filter-group [data-tfilter]').forEach((b) => b.addEventListener('click', () => {
+      themeFilter = b.dataset.tfilter;
+      renderThemeControls();
+    }));
+    if ($('#theme-search-input')) {
+      $('#theme-search-input').addEventListener('input', (e) => {
+        themeSearchQuery = String(e.target.value || '');
+        renderThemeControls();
+      });
+    }
 
-    $('#set-ui-font').addEventListener('change', (e) => { state.settings.uiFont = e.target.value; KD.Settings.applyTypography(state.settings); scheduleCloudSave(); });
-    $('#set-typing-font').addEventListener('change', (e) => { state.settings.typingFont = e.target.value; KD.Settings.applyTypography(state.settings); scheduleCloudSave(); });
-    $('#set-font-size').addEventListener('input', (e) => { const v = Number(e.target.value) || 26; state.settings.fontSize = v; $('#val-font-size').textContent = `${v}px`; KD.Settings.applyTypography(state.settings); scheduleCloudSave(); });
-    $('#set-line-height').addEventListener('input', (e) => { const v = Number(e.target.value) || 1.75; state.settings.lineHeight = v; $('#val-line-height').textContent = v.toFixed(2); KD.Settings.applyTypography(state.settings); scheduleCloudSave(); });
-    $('#set-letter-spacing').addEventListener('input', (e) => { const v = Number(e.target.value); state.settings.letterSpacing = Number.isFinite(v) ? v : 0.01; $('#val-letter-spacing').textContent = `${state.settings.letterSpacing.toFixed(3)}em`; KD.Settings.applyTypography(state.settings); scheduleCloudSave(); });
+    // Settings: Reset ALL to Prince Royale Default
+    if ($('#btn-reset-all-settings')) {
+      $('#btn-reset-all-settings').addEventListener('click', () => {
+        openConfirm(
+          'Reset All Settings to Default?',
+          'Restores Prince Royale theme, default fonts, character & word spacing, mechanical sound, difficulty, duration, caret, and racing options. Your race history, XP, and account stay safe.',
+          'Reset All Settings',
+          () => {
+            KD.Settings.resetAllSettings(state.settings);
+            applyStateToUI();
+            renderSettingsView();
+            markSettingsChanged();
+            showToast('All settings reset to Prince Royale default.');
+          }
+        );
+      });
+    }
+
+    // Settings: Visuals & Font Studio
+    $('#set-vfx').addEventListener('change', (e) => { state.settings.visualEffects = e.target.checked; KD.Settings.applyAll(state.settings); KD.RaceEngine.setVisualEffects(e.target.checked); markSettingsChanged(); });
+    $('#set-reduced-motion').addEventListener('change', (e) => { state.settings.reducedMotion = e.target.checked; KD.Settings.applyAll(state.settings); markSettingsChanged(); });
+    if ($('#set-fullscreen-pref')) {
+      $('#set-fullscreen-pref').addEventListener('change', (e) => {
+        state.settings.fullscreenPref = e.target.checked;
+        const fb = $('#btn-focus-mode');
+        if (fb) fb.classList.toggle('btn-accent-outline', e.target.checked);
+        markSettingsChanged();
+      });
+    }
+
+    $('#set-ui-font').addEventListener('change', (e) => { state.settings.uiFont = e.target.value; KD.Settings.applyTypography(state.settings); markSettingsChanged(); });
+    $('#set-typing-font').addEventListener('change', (e) => { state.settings.typingFont = e.target.value; KD.Settings.applyTypography(state.settings); markSettingsChanged(); });
+    $('#set-font-size').addEventListener('input', (e) => { const v = Number(e.target.value) || 26; state.settings.fontSize = v; $('#val-font-size').textContent = `${v}px`; KD.Settings.applyTypography(state.settings); markSettingsChanged(); });
+    if ($('#set-font-weight')) {
+      $('#set-font-weight').addEventListener('change', (e) => {
+        state.settings.fontWeight = Number(e.target.value) || 400;
+        KD.Settings.applyTypography(state.settings);
+        markSettingsChanged();
+      });
+    }
+    $('#set-line-height').addEventListener('input', (e) => { const v = Number(e.target.value) || 1.75; state.settings.lineHeight = v; $('#val-line-height').textContent = v.toFixed(2); KD.Settings.applyTypography(state.settings); markSettingsChanged(); });
+
+    // Independent Character Spacing (letter-spacing) & Word Spacing (word-spacing)
+    $('#set-letter-spacing').addEventListener('input', (e) => {
+      const v = Number(e.target.value);
+      state.settings.letterSpacing = Number.isFinite(v) ? v : 0.01;
+      $('#val-letter-spacing').textContent = `${state.settings.letterSpacing.toFixed(3)}em`;
+      renderSpacingPresets();
+      KD.Settings.applyTypography(state.settings);
+      markSettingsChanged();
+    });
+    $$('#char-spacing-presets [data-cs]').forEach((b) => b.addEventListener('click', () => {
+      const preset = b.dataset.cs;
+      if (preset === 'custom') { $('#set-letter-spacing').focus(); return; }
+      const val = KD.Settings.CHAR_SPACING_PRESETS[preset];
+      if (typeof val === 'number') {
+        state.settings.letterSpacing = val;
+        $('#set-letter-spacing').value = String(val);
+        $('#val-letter-spacing').textContent = `${val.toFixed(3)}em`;
+        renderSpacingPresets();
+        KD.Settings.applyTypography(state.settings);
+        markSettingsChanged();
+      }
+    }));
+
+    if ($('#set-word-spacing')) {
+      $('#set-word-spacing').addEventListener('input', (e) => {
+        const v = Number(e.target.value);
+        state.settings.wordSpacing = Number.isFinite(v) ? v : 0.45;
+        $('#val-word-spacing').textContent = `${state.settings.wordSpacing.toFixed(2)}em`;
+        renderSpacingPresets();
+        KD.Settings.applyTypography(state.settings);
+        markSettingsChanged();
+      });
+    }
+    $$('#word-spacing-presets [data-ws]').forEach((b) => b.addEventListener('click', () => {
+      const preset = b.dataset.ws;
+      if (preset === 'custom') { if ($('#set-word-spacing')) $('#set-word-spacing').focus(); return; }
+      const val = KD.Settings.WORD_SPACING_PRESETS[preset];
+      if (typeof val === 'number') {
+        state.settings.wordSpacing = val;
+        if ($('#set-word-spacing')) $('#set-word-spacing').value = String(val);
+        if ($('#val-word-spacing')) $('#val-word-spacing').textContent = `${val.toFixed(2)}em`;
+        renderSpacingPresets();
+        KD.Settings.applyTypography(state.settings);
+        markSettingsChanged();
+      }
+    }));
+
     $('#btn-reset-typography').addEventListener('click', () => {
       KD.Settings.resetTypography(state.settings);
       renderSettingsView();
-      scheduleCloudSave();
-      showToast('Typography reset to default.');
+      markSettingsChanged();
+      showToast('Typography & caret reset to default.');
     });
+    if ($('#btn-reset-spacing')) {
+      $('#btn-reset-spacing').addEventListener('click', () => {
+        KD.Settings.resetSpacing(state.settings);
+        renderSettingsView();
+        markSettingsChanged();
+        showToast('Character & word spacing reset to default.');
+      });
+    }
 
-    $$('#set-caret-group [data-caret]').forEach((b) => b.addEventListener('click', () => { state.settings.caretStyle = b.dataset.caret; KD.Settings.applyAll(state.settings); scheduleCloudSave(); renderSettingsView(); }));
-    $('#set-smooth-caret').addEventListener('change', (e) => { state.settings.smoothCaret = e.target.checked; KD.Settings.applyAll(state.settings); scheduleCloudSave(); });
+    $$('#set-caret-group [data-caret]').forEach((b) => b.addEventListener('click', () => { state.settings.caretStyle = b.dataset.caret; KD.Settings.applyAll(state.settings); markSettingsChanged(); renderSettingsView(); }));
+    $('#set-smooth-caret').addEventListener('change', (e) => { state.settings.smoothCaret = e.target.checked; KD.Settings.applyAll(state.settings); markSettingsChanged(); });
 
     // Settings: ONLY 2 sound choices (Mechanical | Off)
     $('#btn-sound-mechanical').addEventListener('click', () => {
       state.settings.soundMode = 'mechanical';
       KD.Settings.applyAll(state.settings);
       KD.Sound.unlock(); KD.Sound.playKey('char');
-      renderSoundButtons(); scheduleCloudSave();
+      renderSoundButtons(); markSettingsChanged();
     });
     $('#btn-sound-off').addEventListener('click', () => {
       state.settings.soundMode = 'off';
       KD.Settings.applyAll(state.settings);
-      renderSoundButtons(); scheduleCloudSave();
+      renderSoundButtons(); markSettingsChanged();
     });
-    $('#set-sound-volume').addEventListener('input', (e) => { const p = Number(e.target.value) || 0; $('#val-volume').textContent = `${p}%`; state.settings.soundVolume = p / 100; KD.Settings.applyAll(state.settings); scheduleCloudSave(); });
+    $('#set-sound-volume').addEventListener('input', (e) => { const p = Number(e.target.value) || 0; $('#val-volume').textContent = `${p}%`; state.settings.soundVolume = p / 100; KD.Settings.applyAll(state.settings); markSettingsChanged(); });
     $('#btn-test-sound').addEventListener('click', () => {
       if (state.settings.soundMode === 'off') { showToast('Sound is currently OFF. Switch to Premium Mechanical Keyboard to preview.'); return; }
       KD.Sound.unlock(); KD.Sound.playKey('char');
     });
+    if ($('#btn-reset-sound')) {
+      $('#btn-reset-sound').addEventListener('click', () => {
+        KD.Settings.resetSound(state.settings);
+        renderSettingsView();
+        markSettingsChanged();
+        showToast('Sound reset to default (65% mechanical).');
+      });
+    }
 
     // Settings: Typing & Racing
-    $('#set-drift-track').addEventListener('change', (e) => { state.settings.driftTrack = e.target.checked; KD.Settings.applyAll(state.settings); scheduleCloudSave(); });
-    $('#set-practice-mode').addEventListener('change', (e) => { state.settings.practiceMode = e.target.checked; scheduleCloudSave(); renderToolbar(); });
-    $('#set-backspace-lock').addEventListener('change', (e) => { state.settings.backspaceLock = e.target.checked; scheduleCloudSave(); if (activeMode !== 'exam') startSession(); });
-    $('#set-ghost-mode').addEventListener('change', (e) => { state.settings.ghostMode = e.target.value; KD.RaceEngine.setGhost(e.target.value, state.stats.personalBestWpm); scheduleCloudSave(); });
-    $('#set-exam-wpm').addEventListener('change', (e) => { state.settings.examTargetWpm = Math.max(15, Math.min(120, Number(e.target.value) || 35)); $('#exam-target-wpm').value = String(state.settings.examTargetWpm); scheduleCloudSave(); });
-    $('#set-exam-tol').addEventListener('change', (e) => { state.settings.examTolerance = Math.max(0.5, Math.min(20, Number(e.target.value) || 5)); $('#exam-tolerance').value = String(state.settings.examTolerance); scheduleCloudSave(); });
+    $('#set-drift-track').addEventListener('change', (e) => { state.settings.driftTrack = e.target.checked; KD.Settings.applyAll(state.settings); markSettingsChanged(); });
+    $('#set-practice-mode').addEventListener('change', (e) => { state.settings.practiceMode = e.target.checked; markSettingsChanged(); renderToolbar(); });
+    $('#set-backspace-lock').addEventListener('change', (e) => { state.settings.backspaceLock = e.target.checked; markSettingsChanged(); if (activeMode !== 'exam') startSession(); });
+    $('#set-ghost-mode').addEventListener('change', (e) => { state.settings.ghostMode = e.target.value; KD.RaceEngine.setGhost(e.target.value, state.stats.personalBestWpm); markSettingsChanged(); });
+    $('#set-exam-wpm').addEventListener('change', (e) => { state.settings.examTargetWpm = Math.max(15, Math.min(120, Number(e.target.value) || 35)); $('#exam-target-wpm').value = String(state.settings.examTargetWpm); markSettingsChanged(); });
+    $('#set-exam-tol').addEventListener('change', (e) => { state.settings.examTolerance = Math.max(0.5, Math.min(20, Number(e.target.value) || 5)); $('#exam-tolerance').value = String(state.settings.examTolerance); markSettingsChanged(); });
+    if ($('#btn-reset-racing')) {
+      $('#btn-reset-racing').addEventListener('click', () => {
+        KD.Settings.resetRacing(state.settings);
+        applyStateToUI();
+        renderSettingsView();
+        markSettingsChanged();
+        showToast('Typing & racing settings reset to default.');
+      });
+    }
+    if ($('#btn-settings-open-garage')) {
+      $('#btn-settings-open-garage').addEventListener('click', () => switchView('garage'));
+    }
 
     $('#btn-save-profile').addEventListener('click', () => {
       const dn = $('#set-display-name').value.trim();
       const un = $('#set-username').value.trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
       if (dn) { state.profile.displayName = dn.slice(0, 24); state.profile.avatar = dn.charAt(0).toUpperCase(); }
       if (un.length >= 3) state.profile.username = un.slice(0, 20);
+      if ($('#set-is-public')) state.profile.isPublic = $('#set-is-public').checked;
       state.profile.country = $('#set-country').value.trim().slice(0, 28);
       state.profile.showCountry = $('#set-show-country').checked;
       state.profile.socialLinks = {
@@ -1354,7 +1717,7 @@
         youtube:   { url: KD.Storage.safeSocialUrl($('#soc-yt-url').value), public: $('#soc-yt-pub').checked },
         website:   { url: KD.Storage.safeSocialUrl($('#soc-web-url').value), public: $('#soc-web-pub').checked }
       };
-      scheduleCloudSave();
+      markSettingsChanged();
       updateAuthUI();
       showToast('Profile, privacy & social links saved.');
     });
@@ -1392,7 +1755,22 @@
       if (document.body.classList.contains('is-typing-focus') && !KD.TypingEngine.isActive()) setFocusMode(false);
     });
     window.addEventListener('resize', () => { if (!$('#result-panel').hidden && lastResult) KD.Stats.drawResultChart($('#result-chart'), lastResult.timeline); });
-    window.addEventListener('online', () => { flushPendingRaces(); KD.Multiplayer.connectLobby(); });
+    window.addEventListener('online', async () => {
+      await flushPendingRaces();
+      if (KD.Cloud.isConfigured() && KD.Cloud.isAuthenticated()) {
+        const localTs = Date.parse(state.settings.settingsUpdatedAt || '') || 0;
+        const syncTs = Date.parse(state.lastSyncedAt || '') || 0;
+        if (localTs > syncTs) {
+          try {
+            await KD.Cloud.saveProfileToCloud(state);
+            state.lastSyncedAt = new Date().toISOString();
+            KD.Storage.save();
+            setSyncLabel(`Last synced: ${formatSyncTime(state.lastSyncedAt)}`);
+          } catch (e) {}
+        }
+      }
+      KD.Multiplayer.connectLobby();
+    });
 
     // PWA Install Prompt
     window.addEventListener('beforeinstallprompt', (e) => {
@@ -1431,6 +1809,8 @@
     $('#exam-tolerance').value = String(state.settings.examTolerance);
     $('#exam-backspace-lock').checked = !!state.settings.backspaceLock;
     KD.Settings.applyAll(state.settings);
+    const fBtn = $('#btn-focus-mode');
+    if (fBtn) fBtn.classList.toggle('btn-accent-outline', !!state.settings.fullscreenPref);
     renderThemeControls();
     renderSoundButtons();
     updateAuthUI();
@@ -1468,6 +1848,15 @@
       onWinner: (room) => {
         if (room && room.winner_username) {
           showToast(`Official Winner: ${room.winner_display_name || room.winner_username} (${room.winner_wpm} WPM)!`, 4500);
+          if (KD.Celebration && KD.Celebration.trigger && room.winner_id === state.profile.id) {
+            KD.Celebration.trigger({
+              title: 'Multiplayer Race Winner!',
+              subtitle: `${room.winner_display_name || room.winner_username} won at ${room.winner_wpm} WPM`,
+              icon: '🏆',
+              vehicleId: room.winner_vehicle || state.garage.selectedVehicle,
+              livery: KD.Vehicles.getLivery(room.winner_vehicle || state.garage.selectedVehicle, state.garage.vehicleCustom)
+            });
+          }
         }
         syncFromCloud();
       }
@@ -1486,6 +1875,7 @@
         onLockedBackspace: () => showToast('Backspace Lock is active.', 1400),
         onEscape: (mid) => {
           setFocusMode(false);
+          if (isFocusFullscreen()) { setFocusFullscreen(false); return; }
           if (KD.Multiplayer.isInActiveRace()) { switchView('multiplayer'); return; }
           if (mid) openConfirm('Reset Current Race?', 'Discard this active attempt and restart.', 'Reset Race', () => startSession(false));
           else startSession(false);

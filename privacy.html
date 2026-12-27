@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="prince-royale">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Privacy Policy — KeyDrift</title>
+  <meta name="description" content="Privacy Policy for KeyDrift typing racing platform, covering data processing, leaderboard visibility, retention, deletion rights, and India DPDP Act readiness notes.">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/themes-studio.css">
+  <link rel="stylesheet" href="css/components.css">
+</head>
+<body>
+  <main class="container" style="max-width:860px;padding-top:32px;padding-bottom:64px">
+    <p><a href="index.html" class="btn btn-sm btn-ghost">&larr; Back to KeyDrift</a></p>
+    <div class="card panel-pad" style="margin-top:16px">
+      <h1 class="page-title">Privacy Policy</h1>
+      <p class="muted-sm">Last updated: December 27, 2026 · Operator: Prince Patel (KeyDrift)</p>
+      <p class="disclaimer-box" style="margin:14px 0"><strong>Legal Notice:</strong> This policy documents KeyDrift's real technical data flows and is designed to support readiness for applicable provisions of India's <em>Digital Personal Data Protection Act, 2023</em> and <em>Digital Personal Data Protection Rules, 2025</em> (subject to phased statutory commencement). It should be reviewed by qualified legal counsel before commercial scaling.</p>
+
+      <h2 class="card-title">1. Playing Without an Account (Guest Mode)</h2>
+      <p class="prose">Solo typing, themes, typography, spacing, garage previews, local statistics, and exam simulations work entirely inside your browser using <code>localStorage</code>. KeyDrift does not transmit solo guest typing data to any server.</p>
+
+      <h2 class="card-title">2. Personal Data Collected When You Create an Account</h2>
+      <ul class="formula-list">
+        <li><strong>Account Credentials:</strong> Email address and hashed password (managed by Supabase Auth — plain-text passwords are never stored by KeyDrift).</li>
+        <li><strong>Profile Data:</strong> Display name, unique username, optional country/region (hidden unless you opt in), avatar initial, and optional social links you choose to publish.</li>
+        <li><strong>Gameplay &amp; Preferences:</strong> Theme, font/spacing settings, selected vehicle &amp; livery, race metrics (WPM, accuracy, errors, duration), XP, wins, achievements, and weak-key stats.</li>
+      </ul>
+      <p class="prose">KeyDrift intentionally does <strong>not</strong> collect precise dates of birth, government IDs, payment details, or real-money wagering data.</p>
+
+      <h2 class="card-title">3. Public Leaderboard &amp; Privacy Controls</h2>
+      <p class="prose">When your profile visibility is set to <strong>Public</strong>, your username, display name, selected vehicle, race stats, XP, wins, and any social links / country you explicitly mark public appear on the global leaderboard. Your <strong>email address is never exposed</strong>. You may toggle your profile to <strong>Private</strong> anytime in <em>Settings → Privacy</em>.</p>
+
+      <h2 class="card-title">4. Consent &amp; Users Under 18</h2>
+      <p class="prose">Account creation requires explicit, unchecked consent for data processing and leaderboard visibility. Optional marketing consent is never pre-selected. If you are under 18 years of age, please obtain verifiable parent or guardian consent before creating an account — solo typing remains available without creating an account.</p>
+
+      <h2 class="card-title">5. Storage, Cookies &amp; Security</h2>
+      <p class="prose">KeyDrift uses browser <code>localStorage</code> strictly for app preferences, offline cache, and Supabase session tokens. No third-party advertising trackers or cross-site tracking cookies are used. Server tables enforce PostgreSQL Row Level Security (RLS), server-side race validation, and anti-cheat triggers. No frontend file contains a <code>service_role</code> secret.</p>
+
+      <h2 class="card-title">6. Data Retention, Access, Correction &amp; Deletion</h2>
+      <p class="prose">Data is retained only while your account remains active. You may export a JSON copy anytime (<em>Settings → Account → Export Data</em>), edit your profile details directly, or permanently delete your account and cascading database records via <em>Settings → Account → Delete Account</em>.</p>
+
+      <h2 class="card-title">7. Contact &amp; Grievance Process</h2>
+      <p class="prose">For privacy inquiries, data correction requests, or grievances, contact <strong>Prince Patel</strong> at <a href="mailto:princeroyal4796@gmail.com">princeroyal4796@gmail.com</a>.</p>
+    </div>
+  </main>
+</body>
+</html>

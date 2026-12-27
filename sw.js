@@ -1,14 +1,18 @@
-/* KeyDrift v3.0.0 Service Worker — Offline-first shell with safe update handling */
+/* KeyDrift v4.0.0 Service Worker — Offline-first shell with safe update handling */
 'use strict';
 
-const CACHE_NAME = 'keydrift-cache-v3.0.0';
+const CACHE_NAME = 'keydrift-cache-v4.0.0';
 const CORE_ASSETS = [
   './',
   './index.html',
   './offline.html',
+  './privacy.html',
+  './terms.html',
+  './community.html',
   './manifest.json',
   './config/supabase-config.js',
   './css/style.css',
+  './css/themes-studio.css',
   './css/components.css',
   './css/responsive.css',
   './js/data.js',
@@ -18,6 +22,7 @@ const CORE_ASSETS = [
   './js/sound.js',
   './js/settings.js',
   './js/statistics.js',
+  './js/celebration.js',
   './js/race-engine.js',
   './js/typing-engine.js',
   './js/leaderboard.js',
@@ -54,26 +59,23 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
-  // Never cache external API calls (Supabase Auth, DB, Realtime, external fonts)
   if (url.origin !== self.location.origin) return;
 
-  // Navigation requests: network-first so updates land, fall back to cached shell / offline.html
   if (req.mode === 'navigate') {
     event.respondWith(
       fetch(req)
         .then((res) => {
           if (res && res.status === 200) {
             const copy = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put('./index.html', copy)).catch(() => {});
+            caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
           }
           return res;
         })
-        .catch(() => caches.match('./index.html').then((r) => r || caches.match('./offline.html')))
+        .catch(() => caches.match(req).then((r) => r || caches.match('./index.html')).then((r) => r || caches.match('./offline.html')))
     );
     return;
   }
 
-  // Static local assets: cache-first with background revalidation
   event.respondWith(
     caches.match(req).then((cached) => {
       const fetchPromise = fetch(req)

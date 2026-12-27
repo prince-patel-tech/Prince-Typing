@@ -52,18 +52,61 @@ window.KeyDrift = window.KeyDrift || {};
   }
 
   function computeXp(result) {
-    if (!result || result.totalTyped < 15 || result.elapsedSec < 5) return 0;
-    const base = Math.round(result.correct / 4);
-    const accBonus = result.accuracy >= 98 ? 25 : result.accuracy >= 95 ? 15 : result.accuracy >= 90 ? 8 : 0;
-    const examBonus = result.exam && result.exam.passed ? 40 : 0;
-    const dailyBonus = result.isDaily ? 30 : 0;
-    return Math.min(250, Math.max(5, base + accBonus + examBonus + dailyBonus));
+    // Anti-spam minimum gate: ignore aborted/ultra-short restarts
+    if (!result || result.totalTyped < 30 || result.elapsedSec < 10) return 0;
+    const diffMult = result.difficulty === 'hard' ? 1.25 : result.difficulty === 'easy' ? 0.85 : 1.0;
+    const speedBase = Math.round(Math.min(200, Number(result.netWpm) || 0) * 0.45);
+    const charBase = Math.round(Math.min(800, Number(result.correct) || 0) / 14);
+    const accBonus = result.accuracy >= 98 ? 18 : result.accuracy >= 95 ? 10 : result.accuracy >= 90 ? 5 : 0;
+    const pbBonus = result.isNewPb ? 25 : 0;
+    const examBonus = result.exam && result.exam.passed ? 35 : 0;
+    const dailyBonus = result.isDaily ? 25 : 0;
+    const rawTotal = Math.round((speedBase + charBase + accBonus) * diffMult) + pbBonus + examBonus + dailyBonus;
+    return Math.min(180, Math.max(8, rawTotal));
+  }
+
+  // Progressive XP curve: XPThreshold(level) = 100 * (level - 1) + 25 * (level - 1)^2
+  function xpThresholdForLevel(level) {
+    const L = Math.max(1, Math.floor(Number(level) || 1));
+    const n = L - 1;
+    return 100 * n + 25 * n * n;
+  }
+
+  function nextMilestoneForLevel(level) {
+    const milestones = [
+      { level: 3, reward: 'Intermediate Racer Tier' },
+      { level: 5, reward: 'Steady Drift Badge' },
+      { level: 10, reward: 'Pro Driver Emblem' },
+      { level: 15, reward: 'Track Veteran Tier' },
+      { level: 20, reward: 'Grandmaster Drift Tier' },
+      { level: 30, reward: 'KeyDrift Legend Tier' }
+    ];
+    return milestones.find((m) => m.level > level) || { level: level + 5, reward: `Master Tier Lv ${level + 5}` };
   }
 
   function levelFromXp(xp) {
     const safeXp = Math.max(0, Math.floor(Number(xp) || 0));
-    const perLevel = 250;
-    return { level: Math.floor(safeXp / perLevel) + 1, xp: safeXp, inLevel: safeXp % perLevel, needed: perLevel, pct: Math.round(((safeXp % perLevel) / perLevel) * 100) };
+    let level = 1;
+    while (level < 200 && safeXp >= xpThresholdForLevel(level + 1)) {
+      level++;
+    }
+    const curStart = xpThresholdForLevel(level);
+    const nextStart = xpThresholdForLevel(level + 1);
+    const needed = Math.max(1, nextStart - curStart);
+    const inLevel = safeXp - curStart;
+    const remaining = Math.max(0, nextStart - safeXp);
+    const pct = Math.min(100, Math.round((inLevel / needed) * 100));
+    return {
+      level,
+      xp: safeXp,
+      inLevel,
+      needed,
+      remaining,
+      nextLevel: level + 1,
+      nextThreshold: nextStart,
+      pct,
+      nextMilestone: nextMilestoneForLevel(level)
+    };
   }
 
   function updateStreak(stats, dateKey) {
@@ -242,6 +285,8 @@ window.KeyDrift = window.KeyDrift || {};
     computeAvgWpm,
     evaluateExam,
     computeXp,
+    xpThresholdForLevel,
+    nextMilestoneForLevel,
     levelFromXp,
     updateStreak,
     evaluateAchievements,

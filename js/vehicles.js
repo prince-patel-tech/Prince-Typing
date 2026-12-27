@@ -64,6 +64,28 @@ window.KeyDrift = window.KeyDrift || {};
       dim3d: { len: 3.86, wid: 1.76, hgt: 1.48, cabLen: 2.15, cabZ: 0.25, wing: false }
     },
     {
+      id: 'mahindra-scorpio', name: 'Mahindra Scorpio', category: 'suv', defaultUnlocked: true,
+      unlockLabel: 'Starter', unlockRule: () => true,
+      defaultPaint: '#1C1D21', defaultAccent: '#D4A14A', defaultRim: 'classic', defaultSpoiler: 'clean',
+      stats: { aero: 68, balance: 86, drift: 84 },
+      desc: 'Bold full-frame SUV with commanding stance, tall grille, roof rails & muscular wheel arches.',
+      chassis: 'scorpio',
+      bodyPath: 'M9 19.5 L10 9.5 L13 6.2 L52 6.2 L58 11 L78 12 L82 14 L82 19.5 L76 20.5 L13 20.5 Z',
+      glassPath: 'M14 7.8 L32 7.8 L32 12 L14 12 Z M35 7.8 L50 7.8 L55 12 L35 12 Z',
+      dim3d: { len: 4.55, wid: 1.94, hgt: 1.84, cabLen: 2.95, cabZ: 0.3, wing: false, tall: true, roofRails: true }
+    },
+    {
+      id: 'toyota-fortuner', name: 'Toyota Fortuner', category: 'suv', defaultUnlocked: false,
+      unlockLabel: 'Complete 2 Races', unlockRule: (s) => (s.totalRaces || 0) >= 2,
+      defaultPaint: '#ECE8E0', defaultAccent: '#465464', defaultRim: 'spoke', defaultSpoiler: 'clean',
+      stats: { aero: 74, balance: 91, drift: 82 },
+      desc: 'Flagship touring SUV with swept headlamps, strong shoulder line & poised highway stability.',
+      chassis: 'fortuner',
+      bodyPath: 'M8 19.5 L10 10.5 L15 6.5 L53 6.5 L60 11.2 L80 12.6 L83.5 14.6 L83 19.5 L76 20.5 L12 20.5 Z',
+      glassPath: 'M15 8 L33 8 L33 12.2 L14 12.2 Z M36 8 L51 8 L57 12.2 L36 12.2 Z',
+      dim3d: { len: 4.79, wid: 1.92, hgt: 1.80, cabLen: 3.1, cabZ: 0.25, wing: false, tall: true, roofRails: true }
+    },
+    {
       id: 'apex-hatch', name: 'Apex Hatch', category: 'sports', defaultUnlocked: true,
       unlockLabel: 'Starter', unlockRule: () => true,
       defaultPaint: '#1C1D21', defaultAccent: '#C4552D', defaultRim: 'classic', defaultSpoiler: 'clean',
@@ -353,6 +375,11 @@ window.KeyDrift = window.KeyDrift || {};
       const roofCol = d.tall ? '#1c1f24' : shadeHex(paint, 1.24);
       // Roof
       pushQuad([[-rTopX, roofY, rMinZ], [rTopX, roofY, rMinZ], [rTopX, roofY, rMaxZ], [-rTopX, roofY, rMaxZ]], roofCol);
+      // Optional SUV roof rails (Scorpio / Fortuner)
+      if (d.roofRails) {
+        faces = faces.concat(drawBoxFaces(-rTopX * 0.88, -rTopX * 0.78, roofY, roofY + 0.08, rMinZ + 0.16, rMaxZ - 0.12, '#3a3f47', '#262930', '#181a1f', w, h));
+        faces = faces.concat(drawBoxFaces( rTopX * 0.78,  rTopX * 0.88, roofY, roofY + 0.08, rMinZ + 0.16, rMaxZ - 0.12, '#3a3f47', '#262930', '#181a1f', w, h));
+      }
       // Front sloped windshield
       pushQuad([[-chx, bodyTop, cMinZ], [chx, bodyTop, cMinZ], [rTopX, roofY, rMinZ], [-rTopX, roofY, rMinZ]], 'rgba(54,74,96,0.92)');
       // Rear window

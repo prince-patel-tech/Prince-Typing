@@ -1,13 +1,13 @@
 {
   "name": "KeyDrift — Type Faster. Drift Harder.",
   "short_name": "KeyDrift",
-  "description": "Installable typing racing platform with Mahindra Thar & Swift garage, 10 Prince themes, mechanical switch audio, real Supabase auth, global leaderboard, and private multiplayer rooms.",
+  "description": "Installable typing racing platform featuring Prince Royale default theme, 30 professional themes, independent word & character spacing, Mahindra Thar, Scorpio, Fortuner & Swift garage, mechanical switch audio, balanced XP curve, real Supabase auth, leaderboard, and private multiplayer rooms.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#F6F2EA",
-  "theme_color": "#C4552D",
+  "background_color": "#18171C",
+  "theme_color": "#C89B3C",
   "categories": ["productivity", "games", "education"],
   "lang": "en",
   "icons": [

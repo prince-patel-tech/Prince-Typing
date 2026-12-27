@@ -1,5 +1,5 @@
 -- ════════════════════════════════════════════════════════════════
--- KeyDrift v3.0.0 — Supabase PostgreSQL Schema, RLS, Atomic RPCs
+-- KeyDrift v4.0.0 — Supabase PostgreSQL Schema, RLS, Atomic RPCs
 -- & Realtime Multiplayer (Rooms, Participants, Invitations)
 -- Run this ENTIRE script once inside Supabase Dashboard -> SQL Editor.
 -- Safe to re-run (uses IF NOT EXISTS / CREATE OR REPLACE / DO blocks).
@@ -15,8 +15,11 @@ create table if not exists public.profiles (
   show_country boolean not null default false,
   selected_vehicle text not null default 'mahindra-thar',
   vehicle_custom jsonb not null default '{}'::jsonb,
-  unlocked_vehicles jsonb not null default '["mahindra-thar","maruti-swift","apex-hatch","kuro-s14"]'::jsonb,
-  theme text not null default 'prince-editorial',
+  unlocked_vehicles jsonb not null default '["mahindra-thar","maruti-swift","mahindra-scorpio","apex-hatch","kuro-s14"]'::jsonb,
+  theme text not null default 'prince-royale',
+  is_public boolean not null default true,
+  consent_version text not null default '',
+  consent_at timestamptz,
   settings jsonb not null default '{}'::jsonb,
   font_prefs jsonb not null default '{}'::jsonb,
   goals jsonb not null default '{}'::jsonb,
@@ -44,8 +47,11 @@ alter table public.profiles add column if not exists font_prefs jsonb not null d
 alter table public.profiles add column if not exists avg_wpm integer not null default 0;
 alter table public.profiles add column if not exists wins integer not null default 0;
 alter table public.profiles alter column selected_vehicle set default 'mahindra-thar';
-alter table public.profiles alter column unlocked_vehicles set default '["mahindra-thar","maruti-swift","apex-hatch","kuro-s14"]'::jsonb;
-alter table public.profiles alter column theme set default 'prince-editorial';
+alter table public.profiles add column if not exists is_public boolean not null default true;
+alter table public.profiles add column if not exists consent_version text not null default '';
+alter table public.profiles add column if not exists consent_at timestamptz;
+alter table public.profiles alter column unlocked_vehicles set default '["mahindra-thar","maruti-swift","mahindra-scorpio","apex-hatch","kuro-s14"]'::jsonb;
+alter table public.profiles alter column theme set default 'prince-royale';
 
 create unique index if not exists idx_profiles_username_lower on public.profiles (lower(username));
 
@@ -219,8 +225,12 @@ begin
 
   disp := coalesce(nullif(trim(new.raw_user_meta_data->>'display_name'), ''), clean_un);
 
-  insert into public.profiles (id, username, display_name, avatar)
-  values (new.id, clean_un, substr(disp, 1, 24), upper(substr(disp, 1, 1)))
+  insert into public.profiles (id, username, display_name, avatar, consent_version, consent_at)
+  values (
+    new.id, clean_un, substr(disp, 1, 24), upper(substr(disp, 1, 1)),
+    coalesce(substr(new.raw_user_meta_data->>'consent_version', 1, 24), ''),
+    case when (new.raw_user_meta_data->>'consent_at') is not null then (new.raw_user_meta_data->>'consent_at')::timestamptz else null end
+  )
   on conflict (id) do nothing;
 
   return new;
@@ -248,7 +258,11 @@ declare
   new_time integer;
   new_words integer;
   earned_xp integer;
+  diff_mult numeric;
+  prev_best_wpm integer := 0;
 begin
+  select coalesce(best_wpm, 0) into prev_best_wpm from public.profiles where id = new.user_id;
+
   select
     coalesce(max(net_wpm) filter (where accuracy >= 80), 0),
     coalesce(round(avg(net_wpm))::integer, 0),
@@ -261,12 +275,20 @@ begin
   from public.races
   where user_id = new.user_id;
 
+  diff_mult := case new.difficulty when 'hard' then 1.25 when 'easy' then 0.85 else 1.0 end;
+
   earned_xp := case
-    when new.total_chars >= 15 and new.duration_sec >= 5 then
-      least(250, greatest(5, round(new.correct_chars / 4.0)::integer +
-        case when new.accuracy >= 98 then 25 when new.accuracy >= 95 then 15 when new.accuracy >= 90 then 8 else 0 end +
-        case when coalesce(new.exam_passed, false) then 40 else 0 end +
-        case when new.is_daily then 30 else 0 end))
+    when new.total_chars >= 30 and new.duration_sec >= 10 then
+      least(180, greatest(8,
+        round((
+          round(least(200, new.net_wpm) * 0.45) +
+          round(least(800, new.correct_chars) / 14.0) +
+          case when new.accuracy >= 98 then 18 when new.accuracy >= 95 then 10 when new.accuracy >= 90 then 5 else 0 end
+        ) * diff_mult)::integer +
+        case when new.accuracy >= 80 and new.net_wpm > prev_best_wpm then 25 else 0 end +
+        case when coalesce(new.exam_passed, false) then 35 else 0 end +
+        case when new.is_daily then 25 else 0 end
+      ))
     else 0
   end;
 
@@ -761,7 +783,7 @@ select
   ) as public_socials,
   p.updated_at
 from public.profiles p
-where p.total_races > 0
+where p.total_races > 0 and coalesce(p.is_public, true) = true
 order by p.best_wpm desc, p.best_accuracy desc, p.wins desc, p.total_races desc;
 
 grant select on public.leaderboard_public to anon, authenticated;
@@ -831,6 +853,7 @@ as $$
     ) as public_socials
   from agg a
   join public.profiles p on p.id = a.user_id
+  where coalesce(p.is_public, true) = true
   order by a.top_wpm desc, a.avg_acc desc, p.wins desc, a.race_cnt desc
   limit greatest(1, least(100, max_rows));
 $$;
@@ -872,3 +895,28 @@ begin
   alter publication supabase_realtime add table public.profiles;
 exception when duplicate_object then null; when undefined_object then null;
 end $$;
+
+
+-- 16. ANTI-SPAM COOLDOWN GUARD (max 1 race submission per 8 seconds per user)
+create or replace function public.check_race_submission_rate()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if exists (
+    select 1 from public.races
+    where user_id = new.user_id
+      and created_at > now() - interval '8 seconds'
+  ) then
+    raise exception 'Please wait a moment before submitting another race.';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_races_rate_limit on public.races;
+create trigger trg_races_rate_limit
+  before insert on public.races
+  for each row execute function public.check_race_submission_rate();

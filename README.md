@@ -1,48 +1,40 @@
-# KeyDrift v3.0.0 — Type Faster. Drift Harder.
+# KeyDrift v4.0.0 — Type Faster. Drift Harder.
 
 **Created by Prince Patel**
 
-KeyDrift is a distraction-free, installable Progressive Web App (PWA) combining precision typing ergonomics, a customizable vehicle racing garage (**Mahindra Thar**, **Maruti Suzuki Swift**, Sports, Drift & Supercars), **10 Prince-branded distinct themes** with live hover/tap preview, a full **Font Studio**, **acoustic mechanical keyboard switch audio** (or complete silence), Indian Exam Mode, Weak Keys recovery, a real **Supabase-backed Global Leaderboard**, and **Private Friend Multiplayer Rooms** with room codes and Supabase Realtime presence.
+KeyDrift is a distraction-free, installable Progressive Web App (PWA) combining precision typing ergonomics, a customizable **12-vehicle racing garage** (**Mahindra Thar**, **Mahindra Scorpio**, **Toyota Fortuner**, **Maruti Suzuki Swift**, Sports, Drift, Supercars & Special), **30 distinct themes** with **Prince Royale** default and live hover/tap preview, a full **Font Studio** with **independent Character Spacing (`letter-spacing`) and Word Spacing (`word-spacing`)**, **balanced progressive XP leveling**, **Fullscreen Focus Mode**, **acoustic mechanical keyboard switch audio** (or complete silence), Indian Exam Mode, Weak Keys recovery, a real **Supabase-backed Global Leaderboard** with `is_public` privacy toggle, and **Private Friend Multiplayer Rooms** with room codes and Supabase Realtime presence.
 
 ---
 
-## What's New in v3.0.0
+## What's New in v4.0.0
 
-1. **Root-Cause Cursor Jumping Fix (`js/typing-engine.js`)**
-   - Fixed the **double-offset coordinate bug** (`wEl.offsetLeft + ch.offsetLeft` previously doubled coordinates past word 1 because `.word` is `position: static`). Now uses single-origin coordinates (`ch.offsetLeft`, `ch.offsetTop - lineOffset`) with `getBoundingClientRect` fallback subtracting `lineOffset`.
-   - Fixed **fast-typing space-batch keystroke drops**: typing `"word next"` in one fast input event commits `"word"` AND preserves `"next"` cleanly for the following word.
-   - Replaced DOM span recreation with an **in-place span class cache** for zero layout thrashing at 150+ WPM.
-   - Locked hidden input caret to end (blocks Arrow/Home/End mid-word jumps), added IME composition guards, and prevented copy/cut/paste cheats.
-   - Verified in headless Chrome at **0.00px – 0.25px** horizontal precision across word 0, mid-word, word 6, and line 2 wrap.
+1. **Independent Character & Word Spacing (`js/settings.js`, `css/themes-studio.css`, `index.html`)**
+   - Separate controls for **Character Spacing (`letter-spacing`)** and **Word Spacing (`word-spacing` / `column-gap`)** with `Compact`, `Normal`, `Relaxed`, and `Custom` presets, numeric readout, sliders, live preview, section reset, and persistence.
+   - Single-origin caret tracking keeps caret alignment exact across spacing changes and line wraps.
 
-2. **10 Distinct Prince-Branded Themes + Live Preview (`css/style.css`, `js/settings.js`)**
-   - **Prince Editorial** (default warm paper & serif headings), **Prince Glassmorphism** (frosted translucent blur UI), **Prince Royale** (charcoal & antique brass double borders), **Prince Carbon** (dark carbon weave & monospace industrial), **Prince Clay** (tactile matte clay depth & rounded Outfit), **Prince Minimal** (pure gallery monochrome), **Prince Midnight** (calm ink blue blueprint grid), **Prince Racing** (motorsport tarmac & crimson apex), **Prince Mechanical** (PBT keycaps olive & cream), **Prince Spatial** (layered airy frosted slate).
-   - Desktop: hover previews immediately; leaving reverts cleanly; clicking **Apply** saves.
-   - Mobile: first tap previews with the bottom Apply/Cancel bar; **Apply Theme** saves.
-   - Automatic migration from legacy v1/v2 theme IDs.
+2. **Complete Reset to Default (`Prince Royale`)**
+   - Prominent **Reset All to Default** button restores `prince-royale`, fonts, character & word spacing, line height, sound, difficulty, duration, caret, visual effects, and racing settings immediately and syncs to your account.
+   - Section-level reset buttons added for Typography, Spacing, Sound, and Typing & Racing.
 
-3. **Font Studio (`js/data.js`, `js/settings.js`)**
-   - Separate **Interface Font** (`Inter`, `Roboto`, `Poppins`, `Manrope`, `Space Grotesk`, `Outfit`) and **Typing Area Font** (`JetBrains Mono`, `Fira Code`, `IBM Plex Mono`, `Space Mono` + the 6 sans options).
-   - Adjustable **Typing Size** (`18–42px`, default `26px`), **Line Spacing** (`1.4–2.2`), **Letter Spacing** (`-0.02–0.12em`), live preview box, and **Reset to Default**.
+3. **30 Distinct Professional Themes + Studio Controls (`css/style.css`, `css/themes-studio.css`, `js/data.js`)**
+   - Default theme: **Prince Royale**, plus 29 distinct light/dark studio themes (Royal Ivory, Crown Noir, Black Tie, Editorial Ink, Paper Studio, Swiss Grid, Monochrome Studio, Carbon Fiber, Mechanical Workshop, Vintage Terminal, Amber Terminal, Forest Workshop, Copper Forge, Silver Slate, Racing Paddock, Midnight Track, Drift Garage, Retro Arcade, Ocean Mist, Nord Frost, Solarized Light, Solarized Dark, Dracula, Gruvbox, Tokyo Night, Sakura Soft, Desert Dusk, Arctic Glass, Clay Workshop).
+   - Search box, Light / Dark / Favorites / Recent filters, star bookmarking, desktop hover preview + revert, and mobile tap preview + Apply bar.
 
-4. **Premium Mechanical Keyboard Audio (`js/sound.js`)**
-   - Strictly **two primary options**: **Premium Mechanical Keyboard** (6 pre-rendered damped acoustic switch PCM buffers + deeper stabilized spacebar + muted backspace + limiter + 8-voice polyphony cap — zero electronic beeps/buzzes) and **Sound OFF** (complete silence).
-   - Includes note on audio source: generated locally using Web Audio PCM buffers (100% original, zero external MP3 CDN, zero third-party licensing restrictions).
+4. **Typography Upgrade & Balanced Progressive XP (`js/settings.js`, `js/statistics.js`)**
+   - Added **Font Weight** (`400 / 500 / 600 / 700`) alongside separate UI & Typing fonts (10 Google Fonts), font size, line height, character spacing, and word spacing.
+   - Replaced flat `250 XP/level` progression with progressive quadratic curve: `XPThreshold(level) = 100 * (level - 1) + 25 * (level - 1)^2`.
+   - Added anti-spam minimum race gates (`>= 30 chars` and `>= 10s`), difficulty multipliers, PB bonus, milestone badges, and 8-second DB rate limiting (`004_v4_upgrade.sql`).
 
-5. **Expanded Vehicle Garage (`js/vehicles.js`)**
-   - Added **Mahindra Thar** (SUV, starter unlocked, boxy upright body, 5-slot front grille, chunky tires & rear-mounted spare tire) and **Maruti Suzuki Swift** (Hatchback, starter unlocked, sporty Pearl Blue compact hatch), alongside 8 more Sports/Drift/Supercar/Special vehicles.
-   - Upgraded interactive **3D Canvas Showroom** with cylindrical wheels, alloy rim hubs, tinted sloped windshields, rear wing struts, and paint/accent/rim/spoiler customization.
-   - Selected vehicle drives live on solo Drift Track, multi-lane multiplayer races, Result screen, and Leaderboard Champion card.
+5. **Celebrations, Fullscreen Focus Mode & Expanded Garage (`js/celebration.js`, `js/vehicles.js`)**
+   - Subtle confetti & vehicle spotlight celebration triggered ONLY on real multiplayer wins, PB records, level-ups, vehicle unlocks, or achievement badges (capped at 48 CSS particles, respects reduced motion).
+   - Explicit **Focus Mode** toggle (CSS fallback for iOS + Fullscreen API on supported browsers + `Esc` exit).
+   - Added **Mahindra Scorpio** (starter unlocked) and **Toyota Fortuner** (unlock at 2 races) — **12 total vehicles**.
 
-6. **Real Private Friend Multiplayer Rooms & Atomic Leaderboard (`js/multiplayer.js`, `js/supabase-client.js`, `supabase/schema.sql`)**
-   - Uses **native Supabase Realtime Phoenix Channels WebSocket** (Presence, Broadcast & Postgres Changes — no heavy SDK).
-   - Create room (unique 6-char code + copyable `?room=XXXXXX` link + share), join by code, invite by `@username` or confirmed online list, pending/accept/decline/expired invitations, synchronized countdown via `rooms.starts_at`, live multi-lane opponent progress, reconnect resync, and **atomic `finish_multiplayer_race` RPC** guaranteeing every screen shows the exact same winner.
-   - Server-validated `submit_race_result` RPC (UUID deduplication via `client_race_id`), `protect_profile_server_stats()` anti-cheat trigger, `wins` & `avg_wpm` leaderboard columns, and `delete_own_account()` GDPR account deletion RPC.
-   - **Zero fake data:** when Supabase is not configured, both Leaderboard and Multiplayer display honest setup notices.
-
-7. **Safe Keyboard Shortcuts**
-   - Active typing: `Tab` + `Enter` restarts solo race; `Esc` resets/ends (confirms mid-race); `Backspace` respects Backspace Lock.
-   - Result screen only (never interrupts typing): `Enter` / `Space` / `R` Next Race, `Shift + R` Repeat Same Text, `W` Practice Weak Keys.
+6. **Sync Hardening, Legal Readiness & Domain Guide**
+   - Timestamp-aware cloud sync (`settingsUpdatedAt`) prevents stale cloud data from overwriting newer local edits, displays last sync time & real error states.
+   - Added Signup Confirm Password, separate unchecked consent checkboxes, under-18 parental-consent notice (no DOB collected), `is_public` leaderboard privacy toggle, and standalone `privacy.html`, `terms.html`, `community.html`.
+   - Added `DOMAIN-SETUP.md` (custom domain checklist for `keydrift.in`, `playkeydrift.com`, `keydrift.app`).
+   - Preserves all v3.0.0 capabilities (single-origin caret fix, fast-typing space batching, mechanical PCM audio, Indian Exam Mode, Weak Keys, real Supabase auth/leaderboard/multiplayer).
 
 ---
 

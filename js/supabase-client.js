@@ -152,7 +152,12 @@ window.KeyDrift = window.KeyDrift || {};
       body: JSON.stringify({
         email: email.trim(),
         password,
-        data: { display_name: (displayName || cleanUser).trim().slice(0, 24), username: cleanUser }
+        data: {
+          display_name: (displayName || cleanUser).trim().slice(0, 24),
+          username: cleanUser,
+          consent_version: 'v4-2026-12',
+          consent_at: new Date().toISOString()
+        }
       })
     }, false);
 
@@ -235,8 +240,10 @@ window.KeyDrift = window.KeyDrift || {};
         uiFont: s.uiFont,
         typingFont: s.typingFont,
         fontSize: s.fontSize,
+        fontWeight: s.fontWeight,
         lineHeight: s.lineHeight,
-        letterSpacing: s.letterSpacing
+        letterSpacing: s.letterSpacing,
+        wordSpacing: s.wordSpacing
       },
       goals: state.goals,
       weak_keys: state.weakKeys,
@@ -245,11 +252,29 @@ window.KeyDrift = window.KeyDrift || {};
       streak: state.stats.streak || 0,
       last_active_date: state.stats.lastActiveDate || ''
     };
-    await api('/rest/v1/profiles?on_conflict=id', {
-      method: 'POST',
-      headers: { 'Prefer': 'resolution=merge-duplicates,return=minimal' },
-      body: JSON.stringify(payload)
-    }, true);
+    const extendedPayload = Object.assign({}, payload, {
+      is_public: state.profile.isPublic !== false,
+      consent_version: state.profile.consentVersion || '',
+      consent_at: state.profile.consentAt || null
+    });
+    try {
+      await api('/rest/v1/profiles?on_conflict=id', {
+        method: 'POST',
+        headers: { 'Prefer': 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify(extendedPayload)
+      }, true);
+    } catch (err) {
+      // Safe fallback if v4 SQL migration (is_public/consent_*) has not been run yet
+      if (err && (err.status === 400 || err.status === 404)) {
+        await api('/rest/v1/profiles?on_conflict=id', {
+          method: 'POST',
+          headers: { 'Prefer': 'resolution=merge-duplicates,return=minimal' },
+          body: JSON.stringify(payload)
+        }, true);
+      } else {
+        throw err;
+      }
+    }
     return true;
   }
 
