@@ -1,7 +1,7 @@
 /* KeyDrift v4.0.0 Service Worker — Offline-first shell with safe update handling */
 'use strict';
 
-const CACHE_NAME = 'keydrift-cache-v4.0.0';
+const CACHE_NAME = 'keydrift-cache-v4.0.1';
 const CORE_ASSETS = [
   './',
   './index.html',

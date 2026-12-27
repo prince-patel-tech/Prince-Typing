@@ -22,7 +22,7 @@
   .three-input-row { grid-template-columns: 1fr; }
 }
 
-@media (max-width: 860px) {
+@media (max-width: 960px) {
   .header-inner { flex-wrap: wrap; padding: 10px 16px; gap: 9px; }
   .main-nav {
     order: 3; width: 100%; justify-content: flex-start; overflow-x: auto;

@@ -80,7 +80,7 @@
   }
   function markSettingsChanged() {
     state.settings.settingsUpdatedAt = new Date().toISOString();
-    markSettingsChanged();
+    scheduleCloudSave();
   }
   function scheduleCloudSave() {
     KD.Storage.save();
