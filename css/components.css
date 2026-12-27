@@ -421,3 +421,33 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
   background: var(--surface); border: 1px solid var(--accent); box-shadow: var(--shadow-md); font-size: 0.81rem;
 }
 .update-actions { display: inline-flex; gap: 6px; }
+body:has(#update-banner:not([hidden])) .toast { bottom: 82px; }
+
+/* ── v4.1.0 Sync Status Card, Email Typo Hints, Resend Row & Version Pill ── */
+.sync-status-card { margin-top: 10px; padding: 12px 14px; border-radius: var(--radius-md); background: var(--bg-alt); border: 1px solid var(--border); }
+.sync-status-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.sync-status-grid div { display: flex; flex-direction: column; gap: 2px; }
+.sync-status-grid strong { font-size: 0.86rem; color: var(--text); }
+#sync-error-detail { margin-top: 8px; padding: 6px 9px; border-radius: var(--radius-sm); background: var(--error-bg); color: var(--error); font-size: 0.77rem; }
+#sync-error-detail.is-note { background: var(--accent-soft); color: var(--text-muted); }
+
+.email-hint-row {
+  margin-top: 4px; font-size: 0.76rem; color: var(--text-muted);
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+}
+.email-suggest-btn {
+  border: 1px solid var(--accent); background: var(--accent-soft); color: var(--accent);
+  border-radius: 99px; padding: 2px 9px; font-size: 0.74rem; font-weight: 600; cursor: pointer;
+}
+.email-suggest-btn:hover { background: var(--accent); color: var(--accent-ink); }
+.auth-resend-row {
+  margin-top: 10px; padding: 9px 11px; border-radius: var(--radius-sm);
+  background: var(--bg-alt); border: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+  font-size: 0.77rem; color: var(--text-muted);
+}
+.version-pill {
+  display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 99px;
+  background: var(--accent-soft); color: var(--accent); font-family: var(--font-mono);
+  font-size: 0.72rem; font-weight: 700; vertical-align: middle;
+}

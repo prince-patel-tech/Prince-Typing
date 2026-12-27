@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="prince-royale" data-vfx="on">
+<html lang="en" data-theme="prince-royale" data-vfx="on" data-kd-version="4.1.0">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
@@ -260,8 +260,13 @@
           </div>
         </div>
 
+        <div class="mobile-word-cue" id="mobile-word-cue" aria-hidden="true">
+          <strong id="mwc-target">ready</strong>
+          <span id="mwc-typed"></span>
+        </div>
+
         <div class="typing-stage card" id="typing-stage" role="application" aria-label="Typing area. Tap or click to focus and start typing.">
-          <input type="text" id="hidden-input" class="hidden-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Typing input field">
+          <input type="text" id="hidden-input" class="hidden-input" inputmode="text" enterkeyhint="done" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Typing input field">
           <div id="lock-indicator" class="lock-pill" hidden>Backspace Lock Active</div>
           <div id="words-viewport" class="words-viewport">
             <div id="words-track" class="words-track"></div>
@@ -980,6 +985,15 @@
           </div>
           <p class="prose" id="settings-cloud-desc">Sign in to sync your profile, vehicle, theme, font &amp; spacing preferences, wins, and real races across devices via Supabase PostgreSQL + RLS.</p>
           <p class="sync-meta-line" id="settings-sync-time">Last synced: Not synced yet</p>
+          <div class="sync-status-card" id="sync-status-card">
+            <div class="sync-status-grid">
+              <div><span class="field-label">Sync Status</span><strong id="sync-state-label">Idle</strong></div>
+              <div><span class="field-label">Last Synced</span><strong id="sync-last-at">Never</strong></div>
+              <div><span class="field-label">Pending Changes</span><strong id="sync-pending-count">0</strong></div>
+              <div><span class="field-label">Last Batch Saved</span><strong id="sync-records-count">0</strong></div>
+            </div>
+            <p class="muted-sm" id="sync-error-detail" hidden></p>
+          </div>
           <p class="disclaimer-box">Privacy summary: KeyDrift stores only your username, profile preferences, race statistics, and optional social links you choose to publish. Private email addresses and unchecked social links are never exposed. Zero <code>service_role</code> secrets exist in frontend code.</p>
           <div class="ios-install-note" id="ios-install-note" hidden>
             <strong>Install on iPhone / iPad (Safari):</strong> Tap the <strong>Share</strong> icon in Safari, then choose <strong>Add to Home Screen</strong> for fullscreen app play.
@@ -1038,7 +1052,7 @@
         </div>
       </div>
       <div class="card creator-bar">
-        <span><strong>KeyDrift</strong> — Type Faster. Drift Harder.</span>
+        <span><strong>KeyDrift</strong> <span class="version-pill">v4.1.0</span> — Type Faster. Drift Harder.</span>
         <span>Created by <strong>Prince Patel</strong></span>
       </div>
     </section>
@@ -1086,15 +1100,15 @@
         <div id="auth-success" class="auth-msg ok" role="status" hidden></div>
 
         <form id="form-login" class="auth-form" novalidate>
-          <label class="field-block"><span class="field-label">Email</span><input type="email" id="login-email" class="text-input" required autocomplete="email" placeholder="you@example.com"></label>
+          <label class="field-block"><span class="field-label">Email</span><input type="email" id="login-email" class="text-input" required autocomplete="email" inputmode="email" placeholder="you@example.com"><div id="login-email-hint" class="email-hint-row" hidden></div></label>
           <label class="field-block"><span class="field-label">Password</span><input type="password" id="login-password" class="text-input" required autocomplete="current-password" placeholder="••••••••"></label>
           <button type="submit" class="btn btn-primary" id="btn-login-submit">Log In</button>
         </form>
 
         <form id="form-signup" class="auth-form" novalidate hidden>
           <label class="field-block"><span class="field-label">Display Name</span><input type="text" id="signup-name" class="text-input" maxlength="24" required placeholder="e.g. Prince Patel"></label>
-          <label class="field-block"><span class="field-label">Unique Username</span><input type="text" id="signup-username" class="text-input" maxlength="20" required placeholder="e.g. prince_patel"></label>
-          <label class="field-block"><span class="field-label">Email</span><input type="email" id="signup-email" class="text-input" required autocomplete="email" placeholder="you@example.com"></label>
+          <label class="field-block"><span class="field-label">Unique Username</span><input type="text" id="signup-username" class="text-input" maxlength="20" required autocapitalize="none" placeholder="e.g. prince_patel"></label>
+          <label class="field-block"><span class="field-label">Email</span><input type="email" id="signup-email" class="text-input" required autocomplete="email" inputmode="email" placeholder="you@example.com"><div id="signup-email-hint" class="email-hint-row" hidden></div></label>
           <label class="field-block"><span class="field-label">Password (8+ characters)</span><input type="password" id="signup-password" class="text-input" minlength="8" required autocomplete="new-password" placeholder="Min 8 characters"></label>
           <label class="field-block"><span class="field-label">Confirm Password</span><input type="password" id="signup-password-confirm" class="text-input" minlength="8" required autocomplete="new-password" placeholder="Re-enter password"></label>
           <div class="consent-group">
@@ -1106,9 +1120,14 @@
         </form>
 
         <form id="form-reset" class="auth-form" novalidate hidden>
-          <label class="field-block"><span class="field-label">Registered Email</span><input type="email" id="reset-email" class="text-input" required autocomplete="email" placeholder="you@example.com"></label>
+          <label class="field-block"><span class="field-label">Registered Email</span><input type="email" id="reset-email" class="text-input" required autocomplete="email" inputmode="email" placeholder="you@example.com"><div id="reset-email-hint" class="email-hint-row" hidden></div></label>
           <button type="submit" class="btn btn-primary" id="btn-reset-submit">Send Reset Link</button>
         </form>
+
+        <div id="auth-resend-row" class="auth-resend-row" hidden>
+          <span>Didn't receive the confirmation email?</span>
+          <button type="button" class="btn btn-sm btn-secondary" id="btn-resend-confirm">Resend Confirmation</button>
+        </div>
       </div>
     </div>
   </div>
@@ -1129,6 +1148,7 @@
 
   <!-- Scripts -->
   <script defer src="config/supabase-config.js"></script>
+  <script defer src="js/device.js"></script>
   <script defer src="js/data.js"></script>
   <script defer src="js/vehicles.js"></script>
   <script defer src="js/storage.js"></script>

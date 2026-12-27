@@ -1,8 +1,13 @@
 /* ══════════════════════════════════════════════════════════════
-   KeyDrift v3.0.0 — js/supabase-client.js
-   REAL Supabase GoTrue Auth + PostgREST + Atomic RPCs +
-   Native Phoenix Channels WebSocket Realtime Client
-   (Presence, Broadcast & Room Sync — zero heavy SDK, zero fakes!).
+   KeyDrift v4.1.0 — js/supabase-client.js
+   Production-Hardened Supabase GoTrue Auth + PostgREST + Atomic RPCs +
+   Native Phoenix Channels WebSocket Realtime Client.
+   - Never logs users out on network drops, timeouts, or 5xx errors!
+   - 12s AbortController timeout + exponential backoff retry.
+   - Serialized refreshPromise mutex (safe rotating refresh tokens).
+   - Email validation, typo suggestions, 429 SMTP guidance & resend.
+   - Verified writes (return=representation) + safe PGRST204/42703/PGRST202
+     schema fallbacks for un-migrated v3/v2 databases (is_public, consent_at, font_prefs).
    ══════════════════════════════════════════════════════════════ */
 window.KeyDrift = window.KeyDrift || {};
 
@@ -11,6 +16,7 @@ window.KeyDrift = window.KeyDrift || {};
 
   const SESSION_KEY = 'keydrift_supabase_session';
   const cfg = () => window.KEYDRIFT_CONFIG || {};
+  const REQUEST_TIMEOUT_MS = 12000;
 
   function getUrl() {
     return String(cfg().SUPABASE_URL || '').trim().replace(/\/+$/, '');
@@ -52,9 +58,19 @@ window.KeyDrift = window.KeyDrift || {};
     } catch (e) {}
   }
 
-  async function api(path, options = {}, useAuthToken = true) {
+  function isRetryableError(err) {
+    if (!err) return false;
+    if (err.isTimeout || err.isNetwork) return true;
+    return [429, 500, 502, 503, 504].includes(Number(err.status));
+  }
+
+  function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+  async function api(path, options = {}, useAuthToken = true, retryCount = 1) {
     if (!isConfigured()) {
-      throw new Error('Supabase is not configured yet. Add your public URL and anon key to config/supabase-config.js.');
+      const e = new Error('Supabase is not configured yet. Add your public URL and anon key to config/supabase-config.js.');
+      e.code = 'NOT_CONFIGURED';
+      throw e;
     }
     const headers = Object.assign({
       'apikey': getKey(),
@@ -67,41 +83,95 @@ window.KeyDrift = window.KeyDrift || {};
       headers['Authorization'] = `Bearer ${getKey()}`;
     }
 
-    const res = await fetch(`${getUrl()}${path}`, Object.assign({}, options, { headers }));
-    let data = null;
-    const text = await res.text();
-    if (text) {
-      try { data = JSON.parse(text); } catch (e) { data = text; }
+    const timeoutMs = options.timeoutMs || REQUEST_TIMEOUT_MS;
+    let lastErr = null;
+
+    for (let attempt = 0; attempt <= retryCount; attempt++) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const res = await fetch(`${getUrl()}${path}`, Object.assign({}, options, { headers, signal: ctrl.signal }));
+        clearTimeout(timer);
+        let data = null;
+        const text = await res.text();
+        if (text) {
+          try { data = JSON.parse(text); } catch (e) { data = text; }
+        }
+        if (!res.ok) {
+          const msg = (data && (data.msg || data.message || data.error_description || data.error || data.details)) || `Request failed (${res.status})`;
+          const err = new Error(String(msg));
+          err.status = res.status;
+          err.pgCode = (data && data.code) || '';
+          err.data = data;
+          if (attempt < retryCount && isRetryableError(err)) {
+            await sleep(450 * Math.pow(2, attempt));
+            lastErr = err;
+            continue;
+          }
+          throw err;
+        }
+        return data;
+      } catch (e) {
+        clearTimeout(timer);
+        if (e.name === 'AbortError') {
+          const te = new Error('Request timed out. Check your internet speed and try again.');
+          te.isTimeout = true;
+          lastErr = te;
+        } else if (e.status !== undefined) {
+          throw e;
+        } else {
+          const ne = new Error(navigator.onLine === false ? 'You appear to be offline.' : 'Network error reaching Supabase server.');
+          ne.isNetwork = true;
+          lastErr = ne;
+        }
+        if (attempt < retryCount && isRetryableError(lastErr)) {
+          await sleep(450 * Math.pow(2, attempt));
+          continue;
+        }
+        throw lastErr;
+      }
     }
-    if (!res.ok) {
-      const msg = (data && (data.msg || data.message || data.error_description || data.error)) || `Request failed (${res.status})`;
-      const err = new Error(String(msg));
-      err.status = res.status;
-      throw err;
-    }
-    return data;
+    throw lastErr || new Error('Unexpected request failure.');
   }
 
+  // Serializes refresh attempts so parallel calls never race on rotating refresh tokens!
+  let refreshPromise = null;
   async function refreshSessionIfNeeded() {
     if (!isConfigured() || !session || !session.refresh_token) return null;
     const expiresAt = Number(session.expires_at) || 0;
     const nowSec = Math.floor(Date.now() / 1000);
     if (expiresAt > nowSec + 60) return session;
-    try {
-      const refreshed = await api('/auth/v1/token?grant_type=refresh_token', {
-        method: 'POST',
-        body: JSON.stringify({ refresh_token: session.refresh_token })
-      }, false);
-      if (refreshed && refreshed.access_token) {
-        refreshed.expires_at = Math.floor(Date.now() / 1000) + (refreshed.expires_in || 3600);
-        saveSession(refreshed);
-        return refreshed;
+
+    if (refreshPromise) return refreshPromise;
+    refreshPromise = (async () => {
+      try {
+        const refreshed = await api('/auth/v1/token?grant_type=refresh_token', {
+          method: 'POST',
+          body: JSON.stringify({ refresh_token: session.refresh_token })
+        }, false, 1);
+        if (refreshed && refreshed.access_token) {
+          refreshed.expires_at = Math.floor(Date.now() / 1000) + (refreshed.expires_in || 3600);
+          if (!refreshed.user && session && session.user) refreshed.user = session.user;
+          saveSession(refreshed);
+          return refreshed;
+        }
+        return session;
+      } catch (e) {
+        // ONLY clear session if Supabase EXPLICITLY rejected the refresh token (401/400 revoked)!
+        const msg = String(e.message || '').toLowerCase();
+        const explicitlyRevoked =
+          e.status === 401 ||
+          (e.status === 400 && (msg.includes('invalid') || msg.includes('expired') || msg.includes('revoked') || msg.includes('already used')));
+        if (explicitlyRevoked) {
+          saveSession(null);
+          return null;
+        }
+        return session;
+      } finally {
+        refreshPromise = null;
       }
-    } catch (e) {
-      saveSession(null);
-      return null;
-    }
-    return null;
+    })();
+    return refreshPromise;
   }
 
   async function restoreSession() {
@@ -109,16 +179,74 @@ window.KeyDrift = window.KeyDrift || {};
     const valid = await refreshSessionIfNeeded();
     if (!valid) return null;
     try {
-      const user = await api('/auth/v1/user', { method: 'GET' }, true);
+      const user = await api('/auth/v1/user', { method: 'GET' }, true, 1);
       if (user && user.id) {
         session.user = user;
         saveSession(session);
         return user;
       }
     } catch (e) {
-      if (e.status === 401) saveSession(null);
+      if (e.status === 401) {
+        saveSession(null);
+        return null;
+      }
+      return session.user || null;
     }
-    return null;
+    return session.user || null;
+  }
+
+  /* ── Auth & Email Validation Helpers ── */
+  const EMAIL_DOMAIN_TYPOS = {
+    'gmial.com': 'gmail.com', 'gamil.com': 'gmail.com', 'gmal.com': 'gmail.com', 'gmail.con': 'gmail.com', 'gmail.co': 'gmail.com', 'gmaill.com': 'gmail.com', 'gnail.com': 'gmail.com',
+    'yaho.com': 'yahoo.com', 'yahoo.con': 'yahoo.com', 'yahho.com': 'yahoo.com', 'yhoo.com': 'yahoo.com',
+    'outlok.com': 'outlook.com', 'outlook.con': 'outlook.com', 'outllok.com': 'outlook.com',
+    'hotmial.com': 'hotmail.com', 'hotmal.com': 'hotmail.com', 'hotmail.con': 'hotmail.com',
+    'iclod.com': 'icloud.com', 'icloud.con': 'icloud.com'
+  };
+
+  function validateEmail(email) {
+    const clean = String(email || '').trim().toLowerCase();
+    if (!clean) return { ok: false, email: clean, error: 'Please enter your email address.', suggestion: '' };
+    if (/\s/.test(clean) || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean)) {
+      return { ok: false, email: clean, error: 'Enter a valid email format (e.g. name@gmail.com).', suggestion: '' };
+    }
+    const [local, domain] = clean.split('@');
+    const fixedDomain = EMAIL_DOMAIN_TYPOS[domain] || '';
+    const suggestion = fixedDomain ? `${local}@${fixedDomain}` : '';
+    return { ok: true, email: clean, error: '', suggestion };
+  }
+
+  function formatAuthError(err) {
+    if (!err) return 'Authentication error. Please try again.';
+    const raw = String(err.message || err || '');
+    const low = raw.toLowerCase();
+    if (err.status === 429 || low.includes('rate limit') || low.includes('over_email_send_rate_limit') || low.includes('too many requests')) {
+      return 'Email rate limit reached on Supabase default sender (few emails/hour across all users). Wait 15–60 minutes before retrying, or connect Custom SMTP (Resend/Brevo) in Supabase Dashboard → Authentication → Emails → SMTP Settings.';
+    }
+    if (low.includes('email not confirmed')) {
+      return 'Your email is not confirmed yet. Check your inbox/spam folder, or click "Resend Confirmation" below.';
+    }
+    if (low.includes('invalid login credentials')) {
+      return 'Incorrect email or password. Double-check both fields or use Reset Password.';
+    }
+    if (low.includes('user already registered') || low.includes('already exists')) {
+      return 'An account with this email already exists. Switch to Log In instead.';
+    }
+    if (low.includes('signups not allowed')) {
+      return 'New registrations are currently disabled in Supabase Auth settings.';
+    }
+    return raw;
+  }
+
+  async function resendConfirmationEmail(email) {
+    const v = validateEmail(email);
+    if (!v.ok) throw new Error(v.error);
+    const redirect = cfg().REDIRECT_URL || (window.location.origin + window.location.pathname);
+    await api('/auth/v1/resend', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'signup', email: v.email, options: { emailRedirectTo: redirect } })
+    }, false, 0);
+    return true;
   }
 
   /* ── Auth ── */
@@ -138,9 +266,8 @@ window.KeyDrift = window.KeyDrift || {};
     if (!/^[a-z0-9_]{3,20}$/.test(cleanUser)) {
       throw new Error('Username must be 3–20 characters (letters, numbers, underscore only).');
     }
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      throw new Error('Please enter a valid email address.');
-    }
+    const ev = validateEmail(email);
+    if (!ev.ok) throw new Error(ev.error);
     if (!password || password.length < 8) {
       throw new Error('Password must be at least 8 characters long.');
     }
@@ -150,7 +277,7 @@ window.KeyDrift = window.KeyDrift || {};
     const data = await api('/auth/v1/signup', {
       method: 'POST',
       body: JSON.stringify({
-        email: email.trim(),
+        email: ev.email,
         password,
         data: {
           display_name: (displayName || cleanUser).trim().slice(0, 24),
@@ -159,7 +286,7 @@ window.KeyDrift = window.KeyDrift || {};
           consent_at: new Date().toISOString()
         }
       })
-    }, false);
+    }, false, 0);
 
     if (data && data.access_token) {
       data.expires_at = Math.floor(Date.now() / 1000) + (data.expires_in || 3600);
@@ -176,7 +303,7 @@ window.KeyDrift = window.KeyDrift || {};
     const data = await api('/auth/v1/token?grant_type=password', {
       method: 'POST',
       body: JSON.stringify({ email: email.trim(), password })
-    }, false);
+    }, false, 0);
     if (!data || !data.access_token) throw new Error('Login failed. Verify your credentials.');
     data.expires_at = Math.floor(Date.now() / 1000) + (data.expires_in || 3600);
     saveSession(data);
@@ -185,21 +312,20 @@ window.KeyDrift = window.KeyDrift || {};
 
   async function signOut() {
     if (isConfigured() && session && session.access_token) {
-      try { await api('/auth/v1/logout', { method: 'POST' }, true); } catch (e) {}
+      try { await api('/auth/v1/logout', { method: 'POST' }, true, 0); } catch (e) {}
     }
     realtime.disconnect();
     saveSession(null);
   }
 
   async function sendPasswordReset(email) {
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      throw new Error('Enter a valid email address first.');
-    }
+    const ev = validateEmail(email);
+    if (!ev.ok) throw new Error(ev.error);
     const redirect = cfg().REDIRECT_URL || (window.location.origin + window.location.pathname);
     await api(`/auth/v1/recover?redirect_to=${encodeURIComponent(redirect)}`, {
       method: 'POST',
-      body: JSON.stringify({ email: email.trim() })
-    }, false);
+      body: JSON.stringify({ email: ev.email })
+    }, false, 0);
     return true;
   }
 
@@ -215,16 +341,24 @@ window.KeyDrift = window.KeyDrift || {};
   /* ── Profile & Race Persistence ── */
   async function fetchOwnProfile() {
     const valid = await refreshSessionIfNeeded();
-    if (!valid || !valid.user) return null;
-    const rows = await api(`/rest/v1/profiles?id=eq.${encodeURIComponent(valid.user.id)}&select=*`, { method: 'GET' }, true);
+    if (!valid || !valid.user) {
+      const e = new Error('Session expired. Please sign in again.');
+      e.status = 401;
+      throw e;
+    }
+    const rows = await api(`/rest/v1/profiles?id=eq.${encodeURIComponent(valid.user.id)}&select=*`, { method: 'GET' }, true, 1);
     return Array.isArray(rows) && rows.length ? rows[0] : null;
   }
 
   async function saveProfileToCloud(state) {
     const valid = await refreshSessionIfNeeded();
-    if (!valid || !valid.user) return false;
+    if (!valid || !valid.user) {
+      const e = new Error('Session expired. Sign in to sync profile.');
+      e.status = 401;
+      throw e;
+    }
     const s = state.settings || {};
-    const payload = {
+    const basePayload = {
       id: valid.user.id,
       username: state.profile.username,
       display_name: state.profile.displayName,
@@ -236,6 +370,14 @@ window.KeyDrift = window.KeyDrift || {};
       unlocked_vehicles: state.garage.unlockedVehicles || KD.Storage.STARTER_VEHICLES,
       theme: s.theme,
       settings: s,
+      goals: state.goals,
+      weak_keys: state.weakKeys,
+      achievements: state.achievements || [],
+      social_links: state.profile.socialLinks,
+      streak: state.stats.streak || 0,
+      last_active_date: state.stats.lastActiveDate || ''
+    };
+    const v3Payload = Object.assign({}, basePayload, {
       font_prefs: {
         uiFont: s.uiFont,
         typingFont: s.typingFont,
@@ -244,44 +386,52 @@ window.KeyDrift = window.KeyDrift || {};
         lineHeight: s.lineHeight,
         letterSpacing: s.letterSpacing,
         wordSpacing: s.wordSpacing
-      },
-      goals: state.goals,
-      weak_keys: state.weakKeys,
-      achievements: state.achievements || [],
-      social_links: state.profile.socialLinks,
-      streak: state.stats.streak || 0,
-      last_active_date: state.stats.lastActiveDate || ''
-    };
-    const extendedPayload = Object.assign({}, payload, {
+      }
+    });
+    const v4Payload = Object.assign({}, v3Payload, {
       is_public: state.profile.isPublic !== false,
       consent_version: state.profile.consentVersion || '',
       consent_at: state.profile.consentAt || null
     });
+
+    const upsert = (body) => api('/rest/v1/profiles?on_conflict=id', {
+      method: 'POST',
+      headers: { 'Prefer': 'resolution=merge-duplicates,return=representation' },
+      body: JSON.stringify(body)
+    }, true, 1);
+
+    let rows;
+    let schemaNote = '';
     try {
-      await api('/rest/v1/profiles?on_conflict=id', {
-        method: 'POST',
-        headers: { 'Prefer': 'resolution=merge-duplicates,return=minimal' },
-        body: JSON.stringify(extendedPayload)
-      }, true);
+      rows = await upsert(v4Payload);
     } catch (err) {
-      // Safe fallback if v4 SQL migration (is_public/consent_*) has not been run yet
-      if (err && (err.status === 400 || err.status === 404)) {
-        await api('/rest/v1/profiles?on_conflict=id', {
-          method: 'POST',
-          headers: { 'Prefer': 'resolution=merge-duplicates,return=minimal' },
-          body: JSON.stringify(payload)
-        }, true);
-      } else {
-        throw err;
+      const m = String((err && err.message) || '');
+      const missingV4 = err && (err.pgCode === 'PGRST204' || err.pgCode === '42703' || /is_public|consent_version|consent_at/i.test(m));
+      if (!missingV4) throw err;
+      try {
+        rows = await upsert(v3Payload);
+        schemaNote = 'Synced cleanly (run 004_v4_upgrade.sql for privacy/consent columns)';
+      } catch (err2) {
+        const m2 = String((err2 && err2.message) || '');
+        const missingFont = err2 && (err2.pgCode === 'PGRST204' || err2.pgCode === '42703' || /font_prefs/i.test(m2));
+        if (!missingFont) throw err2;
+        rows = await upsert(basePayload);
+        schemaNote = 'Synced cleanly (run schema.sql + 004_v4_upgrade.sql for extra columns)';
       }
     }
-    return true;
+    const savedRow = Array.isArray(rows) && rows.length ? rows[0] : null;
+    if (!savedRow) throw new Error('Server did not confirm saved profile row.');
+    return { ok: true, row: savedRow, schemaNote };
   }
 
-  // Server-validated & deduplicated race submission (falls back to direct insert ONLY if RPC absent)
+  // Server-validated & deduplicated race submission (safe fallback ONLY if RPC absent)
   async function submitRaceResult(racePayload) {
     const valid = await refreshSessionIfNeeded();
-    if (!valid || !valid.user) return { ok: false };
+    if (!valid || !valid.user) {
+      const e = new Error('Session expired. Sign in to sync races.');
+      e.status = 401;
+      throw e;
+    }
     const rpcBody = {
       p_client_race_id: racePayload.clientRaceId || null,
       p_mode: String(racePayload.mode || 'time'),
@@ -304,11 +454,42 @@ window.KeyDrift = window.KeyDrift || {};
       p_is_daily: !!racePayload.isDaily,
       p_room_id: racePayload.roomId || null
     };
-    const res = await api('/rest/v1/rpc/submit_race_result', {
-      method: 'POST',
-      body: JSON.stringify(rpcBody)
-    }, true);
-    return res || { ok: true };
+    try {
+      const res = await api('/rest/v1/rpc/submit_race_result', {
+        method: 'POST',
+        body: JSON.stringify(rpcBody)
+      }, true, 1);
+      return res || { ok: true };
+    } catch (err) {
+      const missingRpc = err && (err.status === 404 || err.pgCode === 'PGRST202' || /submit_race_result/i.test(String(err.message || '')));
+      if (!missingRpc) throw err;
+      await api('/rest/v1/races', {
+        method: 'POST',
+        headers: { 'Prefer': 'return=representation' },
+        body: JSON.stringify({
+          user_id: valid.user.id,
+          mode: rpcBody.p_mode,
+          label: rpcBody.p_label,
+          difficulty: rpcBody.p_difficulty,
+          category: rpcBody.p_category,
+          lang: rpcBody.p_lang,
+          duration_sec: rpcBody.p_duration_sec,
+          net_wpm: rpcBody.p_net_wpm,
+          raw_wpm: rpcBody.p_raw_wpm,
+          accuracy: rpcBody.p_accuracy,
+          consistency: rpcBody.p_consistency,
+          errors: rpcBody.p_errors,
+          correct_chars: rpcBody.p_correct_chars,
+          total_chars: rpcBody.p_total_chars,
+          vehicle_id: rpcBody.p_vehicle_id,
+          punct: rpcBody.p_punct,
+          nums: rpcBody.p_nums,
+          exam_passed: rpcBody.p_exam_passed,
+          is_daily: rpcBody.p_is_daily
+        })
+      }, true, 1);
+      return { ok: true, legacyInsert: true };
+    }
   }
 
   async function recordRace(racePayload) {
@@ -678,9 +859,13 @@ window.KeyDrift = window.KeyDrift || {};
   KD.Cloud = {
     isConfigured,
     isAuthenticated: () => !!(session && session.access_token && session.user),
+    hasCachedSession: () => !!(session && session.refresh_token),
     getUser: () => (session && session.user) || null,
     restoreSession,
     checkUsernameAvailable,
+    validateEmail,
+    formatAuthError,
+    resendConfirmationEmail,
     signUp,
     signIn,
     signOut,

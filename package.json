@@ -1,7 +1,7 @@
 {
   "name": "keydrift-pwa",
-  "version": "4.0.0",
-  "description": "KeyDrift v4.0.0 — Type Faster. Drift Harder. Installable typing racing PWA with Prince Royale default, 30 professional themes, independent word & character spacing, Mahindra Thar, Scorpio, Fortuner & Swift garage, progressive XP leveling, mechanical keyboard audio, real Supabase auth, atomic leaderboard, and private multiplayer rooms.",
+  "version": "4.1.0",
+  "description": "KeyDrift v4.1.0 — Type Faster. Drift Harder. Complete production merge: 30 themes (Prince Royale default), Mahindra Thar, Scorpio, Fortuner & Swift garage, Focus Mode, legal pages, progressive XP, full-stage native mobile typing overlay, Mobile Word Cue, exact 3-line viewport, email typo hints & 429 rate-limit UX, non-destructive session & Sync Now hardening, and safe SW updates.",
   "private": true,
   "scripts": {
     "dev": "npx --yes serve . -l 5500",

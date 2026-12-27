@@ -13,6 +13,7 @@ window.KeyDrift = window.KeyDrift || {};
   const LEGACY_V2_KEY = 'keydrift_state_v2';
   const LEGACY_V1_KEY = 'keydrift_state_v1';
   const BACKUP_KEY = 'keydrift_corrupted_backup';
+  const PRE_UPGRADE_BACKUP_KEY = 'keydrift_pre_upgrade_backup';
   const SCHEMA_VERSION = 3;
 
   const STARTER_VEHICLES = ['mahindra-thar', 'maruti-swift', 'mahindra-scorpio', 'apex-hatch', 'kuro-s14'];
@@ -111,8 +112,31 @@ window.KeyDrift = window.KeyDrift || {};
       weakKeys: {},
       history: [],
       pendingSyncRaces: [],
-      lastSyncedAt: ''
+      lastSyncedAt: '',
+      syncMeta: {
+        dirtyProfile: false,
+        lastSyncAt: '',
+        lastSyncStatus: 'idle',
+        lastSyncError: '',
+        lastSyncedCount: 0,
+        lastProfileUpdatedAt: ''
+      }
     };
+  }
+
+  function dedupePendingRaces(arr) {
+    if (!Array.isArray(arr)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const r of arr) {
+      if (!r || typeof r !== 'object') continue;
+      const key = r.clientRaceId || `${r.createdAt || ''}_${r.netWpm || 0}_${r.totalTyped || 0}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(r);
+      if (out.length >= 100) break;
+    }
+    return out;
   }
 
   const safeObj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
@@ -261,8 +285,17 @@ window.KeyDrift = window.KeyDrift || {};
     }
 
     if (Array.isArray(raw.history)) base.history = raw.history.slice(0, 100).filter((x) => x && typeof x === 'object');
-    if (Array.isArray(raw.pendingSyncRaces)) base.pendingSyncRaces = raw.pendingSyncRaces.slice(0, 50);
+    if (Array.isArray(raw.pendingSyncRaces)) base.pendingSyncRaces = dedupePendingRaces(raw.pendingSyncRaces);
     base.lastSyncedAt = typeof raw.lastSyncedAt === 'string' ? raw.lastSyncedAt : '';
+    const sm = safeObj(raw.syncMeta);
+    base.syncMeta = {
+      dirtyProfile: !!sm.dirtyProfile,
+      lastSyncAt: typeof sm.lastSyncAt === 'string' ? sm.lastSyncAt : base.lastSyncedAt,
+      lastSyncStatus: ['idle', 'syncing', 'ok', 'offline', 'error'].includes(sm.lastSyncStatus) ? sm.lastSyncStatus : 'idle',
+      lastSyncError: typeof sm.lastSyncError === 'string' ? sm.lastSyncError.slice(0, 240) : '',
+      lastSyncedCount: num(sm.lastSyncedCount, 0, 0, 10000),
+      lastProfileUpdatedAt: typeof sm.lastProfileUpdatedAt === 'string' ? sm.lastProfileUpdatedAt : ''
+    };
 
     base.schemaVersion = SCHEMA_VERSION;
     return base;
@@ -271,14 +304,28 @@ window.KeyDrift = window.KeyDrift || {};
   let state = defaultState();
   let corruptedRecovered = false;
   let storageAvailable = true;
+  let migratedFromVer = '';
+
+  function savePreUpgradeBackup(rawStr) {
+    try {
+      if (rawStr && !window.localStorage.getItem(PRE_UPGRADE_BACKUP_KEY)) {
+        window.localStorage.setItem(PRE_UPGRADE_BACKUP_KEY, rawStr);
+      }
+    } catch (e) {}
+  }
 
   function load() {
     corruptedRecovered = false;
+    migratedFromVer = '';
     try {
       let rawStr = window.localStorage.getItem(STORAGE_KEY);
       if (!rawStr) {
-        const legacyStr = window.localStorage.getItem(LEGACY_V2_KEY) || window.localStorage.getItem(LEGACY_V1_KEY);
+        const v2Str = window.localStorage.getItem(LEGACY_V2_KEY);
+        const v1Str = window.localStorage.getItem(LEGACY_V1_KEY);
+        const legacyStr = v2Str || v1Str;
         if (legacyStr) {
+          savePreUpgradeBackup(legacyStr);
+          migratedFromVer = v2Str ? '2' : '1';
           state = migrateState(JSON.parse(legacyStr));
           save();
           return state;
@@ -346,6 +393,8 @@ window.KeyDrift = window.KeyDrift || {};
     get: () => state,
     setState(s) { state = migrateState(s); save(); return state; },
     wasCorrupted: () => corruptedRecovered,
+    migratedFrom: () => migratedFromVer,
+    dedupePendingRaces,
     isAvailable: () => storageAvailable,
     safeSocialUrl,
     exportJson,

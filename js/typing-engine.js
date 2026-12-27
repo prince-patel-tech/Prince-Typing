@@ -60,20 +60,32 @@ window.KeyDrift = window.KeyDrift || {};
       const inp = els.input;
       if (!inp) return;
 
-      els.stage.addEventListener('click', () => focusInput());
-      els.stage.addEventListener('touchstart', () => focusInput(), { passive: true });
+      // Full-stage native <input> overlay handles mobile taps directly with zero focus bounce!
+      els.stage.addEventListener('click', (e) => {
+        if (e.target !== inp && document.activeElement !== inp) focusInput();
+      });
       inp.addEventListener('focus', () => {
         els.stage.classList.add('focused');
         if (els.focusOverlay) els.focusOverlay.hidden = true;
         pinInputCursorToEnd();
         updateCaret();
+        if (KD.Device && KD.Device.get().input === 'touch') {
+          setTimeout(() => {
+            if (document.activeElement === inp && els.stage && els.stage.scrollIntoView) {
+              try { els.stage.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
+            }
+          }, 260);
+        }
       });
       inp.addEventListener('blur', () => {
         els.stage.classList.remove('focused');
         if (started && !finished && !locked && els.focusOverlay) els.focusOverlay.hidden = false;
       });
       inp.addEventListener('compositionstart', () => { isComposing = true; });
-      inp.addEventListener('compositionend', () => { isComposing = false; onInput(); });
+      inp.addEventListener('compositionend', () => {
+        isComposing = false;
+        onInput({ inputType: 'insertFromComposition' });
+      });
       inp.addEventListener('keydown', onKeyDown);
       inp.addEventListener('input', onInput);
       inp.addEventListener('paste', (e) => e.preventDefault());
@@ -82,6 +94,11 @@ window.KeyDrift = window.KeyDrift || {};
       window.addEventListener('resize', () => {
         if (words.length) { updateScroll(true); updateCaret(); }
       });
+      if (KD.Device && KD.Device.onChange) {
+        KD.Device.onChange(() => {
+          if (words.length) { updateScroll(true); updateCaret(); }
+        });
+      }
     }
 
     function pinInputCursorToEnd() {
@@ -233,7 +250,7 @@ window.KeyDrift = window.KeyDrift || {};
       els.track.appendChild(frag);
       for (let i = 0; i < words.length; i++) updateWordDom(i);
       lineOffset = 0;
-      els.track.style.transform = 'translateY(0px)';
+      els.track.style.transform = 'translate3d(0, 0px, 0)';
     }
 
     function load(nextConfig, reuseLastWords = false) {
@@ -325,6 +342,8 @@ window.KeyDrift = window.KeyDrift || {};
         finished,
         totalChars: totalWordChars,
         curWordIdx,
+        curTargetWord: words[curWordIdx] || '',
+        curTypedWord: typedWords[curWordIdx] || '',
         totalWords: words.length
       });
     }
@@ -420,9 +439,24 @@ window.KeyDrift = window.KeyDrift || {};
       return false;
     }
 
-    function onInput() {
-      if (isComposing) return;
+    function onInput(e) {
       if (finished || locked) { els.input.value = ''; return; }
+      const inputType = (e && e.inputType) || '';
+      if (inputType === 'deleteContentBackward' && els.input.value.length === 0 && (typedWords[curWordIdx] || '').length === 0 && curWordIdx > 0 && !config.backspaceLock) {
+        isComposing = false;
+        const oldIdx = curWordIdx;
+        curWordIdx -= 1;
+        els.input.value = typedWords[curWordIdx] || '';
+        pinInputCursorToEnd();
+        updateWordDom(curWordIdx);
+        updateWordDom(oldIdx);
+        updateScroll();
+        updateCaret();
+        if (KD.Sound) KD.Sound.playKey('backspace');
+        if (callbacks.onUpdate) callbacks.onUpdate(getSnapshot());
+        return;
+      }
+      if (isComposing) return;
 
       let val = els.input.value.replace(/\r?\n/g, '');
       const prevVal = typedWords[curWordIdx] || '';
@@ -531,7 +565,7 @@ window.KeyDrift = window.KeyDrift || {};
       const targetOff = Math.max(0, wEl.offsetTop - lineH);
       if (Math.abs(targetOff - lineOffset) > 1.5 || instant) {
         lineOffset = targetOff;
-        els.track.style.transform = `translateY(${-lineOffset}px)`;
+        els.track.style.transform = `translate3d(0, ${-lineOffset}px, 0)`;
       }
     }
 

@@ -1,7 +1,12 @@
-/* KeyDrift v4.0.0 Service Worker — Offline-first shell with safe update handling */
+/* KeyDrift v4.1.0 Service Worker — Safe Non-Disruptive Offline Updates
+   - NEVER calls skipWaiting() inside install (never force-reloads mid-typing!).
+   - Activates new version ONLY when user confirms Reload (or next natural tab restart).
+   - Network-first for HTML, JS & CSS so stale/mismatched assets never mix.
+   - Cache-first for static image/icon assets.
+   - NEVER touches localStorage or Supabase auth sessions. */
 'use strict';
 
-const CACHE_NAME = 'keydrift-cache-v4.0.1';
+const CACHE_NAME = 'keydrift-cache-v4.1.0';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -15,6 +20,7 @@ const CORE_ASSETS = [
   './css/themes-studio.css',
   './css/components.css',
   './css/responsive.css',
+  './js/device.js',
   './js/data.js',
   './js/vehicles.js',
   './js/storage.js',
@@ -36,9 +42,10 @@ const CORE_ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(CORE_ASSETS))
-      .then(() => self.skipWaiting())
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.allSettled(CORE_ASSETS.map((url) => cache.add(url)))
+    )
+    // Intentionally NO self.skipWaiting() here so active typing tests are never interrupted!
   );
 });
 
@@ -61,21 +68,33 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  if (req.mode === 'navigate') {
+  const isCodeOrDoc =
+    req.mode === 'navigate' ||
+    url.pathname.endsWith('.html') ||
+    url.pathname.endsWith('.js') ||
+    url.pathname.endsWith('.css') ||
+    url.pathname.endsWith('manifest.json');
+
+  // Network-first for HTML/JS/CSS: ensures fresh matching version online, offline cache fallback
+  if (isCodeOrDoc) {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          if (res && res.status === 200) {
+          if (res && res.status === 200 && res.type === 'basic') {
             const copy = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
+            const key = req.mode === 'navigate' ? './index.html' : req;
+            caches.open(CACHE_NAME).then((c) => c.put(key, copy)).catch(() => {});
           }
           return res;
         })
-        .catch(() => caches.match(req).then((r) => r || caches.match('./index.html')).then((r) => r || caches.match('./offline.html')))
+        .catch(() =>
+          caches.match(req).then((r) => r || (req.mode === 'navigate' ? caches.match('./index.html').then((ix) => ix || caches.match('./offline.html')) : undefined))
+        )
     );
     return;
   }
 
+  // Static images/icons: cache-first with background revalidation
   event.respondWith(
     caches.match(req).then((cached) => {
       const fetchPromise = fetch(req)

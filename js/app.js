@@ -1,10 +1,11 @@
 /* ══════════════════════════════════════════════════════════════
-   KeyDrift v4.0.0 — js/app.js
-   Complete application controller: root-cause fixed typing engine,
-   10 Prince themes + live hover/tap preview, Font Studio, 2-option
-   mechanical/off sound, Mahindra Thar & Maruti Swift garage,
-   real Supabase auth/cloud sync/account deletion, atomic leaderboard
-   & real private multiplayer racing rooms.
+   KeyDrift v4.1.0 — js/app.js
+   Complete merged controller: 30 themes (Prince Royale default),
+   independent word/char spacing, Mahindra Thar, Scorpio, Fortuner & Swift,
+   Focus Mode, Celebration, legal pages & signup consents + FULL v3.2 fixes:
+   native full-stage mobile overlay, Mobile Word Cue, email typo hints & 429
+   rate-limit UX + resend cooldown, non-destructive session & Sync Now mutex,
+   verified writes + schema fallbacks, and mid-typing SW defer guard.
    ══════════════════════════════════════════════════════════════ */
 (function () {
   'use strict';
@@ -33,6 +34,14 @@
   let themeFilter = 'all';
   let themeSearchQuery = '';
   let syncStatusText = 'Not synced yet';
+  let isSyncing = false;
+  let pendingSwReload = false;
+  let autoRetryTimer = null;
+  let autoRetryAttempt = 0;
+  let isAuthBusy = false;
+  let resendCooldownTimer = null;
+  let lastAuthEmail = '';
+  const RESEND_COOLDOWN_KEY = 'keydrift_resend_cooldown_until';
 
   // Garage state
   let garageCat = 'all';
@@ -78,72 +87,154 @@
     const el = $('#settings-sync-time');
     if (el) el.textContent = msg;
   }
+  function renderSyncStatusUI() {
+    if (!state) return;
+    const m = state.syncMeta || {};
+    const pendingRaces = (state.pendingSyncRaces || []).length;
+    const pendingTotal = pendingRaces + (m.dirtyProfile ? 1 : 0);
+    const stLbl = $('#sync-state-label');
+    const atLbl = $('#sync-last-at');
+    const pLbl = $('#sync-pending-count');
+    const rLbl = $('#sync-records-count');
+    const errLbl = $('#sync-error-detail');
+    const statusMap = {
+      idle: 'Idle',
+      syncing: 'Syncing…',
+      ok: 'Synced',
+      offline: 'Offline (queued locally)',
+      error: 'Sync failed'
+    };
+    if (stLbl) stLbl.textContent = isSyncing ? 'Syncing…' : (statusMap[m.lastSyncStatus] || 'Idle');
+    if (atLbl) atLbl.textContent = m.lastSyncAt ? new Date(m.lastSyncAt).toLocaleString([], { hour: '2-digit', minute: '2-digit', month: 'short', day: 'numeric' }) : (state.lastSyncedAt ? formatSyncTime(state.lastSyncedAt) : 'Never');
+    if (pLbl) pLbl.textContent = String(pendingTotal);
+    if (rLbl) rLbl.textContent = String(m.lastSyncedCount || 0);
+    if (errLbl) {
+      if (m.lastSyncError) {
+        errLbl.hidden = false;
+        errLbl.textContent = m.lastSyncError;
+        errLbl.classList.toggle('is-note', m.lastSyncStatus === 'ok');
+      } else {
+        errLbl.hidden = true;
+        errLbl.textContent = '';
+        errLbl.classList.remove('is-note');
+      }
+    }
+  }
+  function setSyncMeta(patch) {
+    state.syncMeta = Object.assign({}, state.syncMeta || {}, patch);
+    KD.Storage.save();
+    renderSyncStatusUI();
+  }
   function markSettingsChanged() {
     state.settings.settingsUpdatedAt = new Date().toISOString();
     scheduleCloudSave();
   }
   function scheduleCloudSave() {
+    if (!state.syncMeta) state.syncMeta = {};
+    state.syncMeta.dirtyProfile = true;
     KD.Storage.save();
+    renderSyncStatusUI();
     if (!KD.Cloud.isConfigured() || !KD.Cloud.isAuthenticated()) return;
     setSyncLabel('Syncing changes…');
     clearTimeout(cloudSaveTimer);
     cloudSaveTimer = setTimeout(async () => {
       try {
-        await KD.Cloud.saveProfileToCloud(state);
+        const res = await KD.Cloud.saveProfileToCloud(state);
         state.lastSyncedAt = new Date().toISOString();
-        KD.Storage.save();
+        setSyncMeta({
+          dirtyProfile: false,
+          lastSyncAt: state.lastSyncedAt,
+          lastSyncStatus: 'ok',
+          lastSyncError: (res && res.schemaNote) || '',
+          lastProfileUpdatedAt: (res && res.row && res.row.updated_at) || state.lastSyncedAt
+        });
         setSyncLabel(`Last synced: ${formatSyncTime(state.lastSyncedAt)}`);
       } catch (e) {
+        setSyncMeta({
+          dirtyProfile: true,
+          lastSyncStatus: navigator.onLine === false ? 'offline' : 'error',
+          lastSyncError: (e && e.message) || 'Sync pending — retry when online'
+        });
         setSyncLabel('Sync pending — retry when online');
       }
     }, 650);
   }
 
   async function flushPendingRaces() {
-    if (!KD.Cloud.isConfigured() || !KD.Cloud.isAuthenticated()) return;
-    const queue = state.pendingSyncRaces || [];
-    if (!queue.length) return;
+    if (!KD.Cloud.isConfigured() || !KD.Cloud.isAuthenticated()) return { uploaded: 0, remaining: (state.pendingSyncRaces || []).length, lastErr: null };
+    const queue = KD.Storage.dedupePendingRaces(state.pendingSyncRaces || []);
+    if (!queue.length) return { uploaded: 0, remaining: 0, lastErr: null };
     const remaining = [];
+    let uploaded = 0;
+    let lastErr = null;
     for (const r of queue) {
-      try { await KD.Cloud.submitRaceResult(r); }
-      catch (e) { remaining.push(r); }
+      try { await KD.Cloud.submitRaceResult(r); uploaded++; }
+      catch (e) { lastErr = e; remaining.push(r); }
     }
     state.pendingSyncRaces = remaining;
     KD.Storage.save();
+    return { uploaded, remaining: remaining.length, lastErr };
   }
 
-  async function syncFromCloud() {
+  function scheduleAutoRetry() {
+    clearTimeout(autoRetryTimer);
+    if (!KD.Cloud.isConfigured() || !KD.Cloud.isAuthenticated()) return;
+    const hasWork = (state.pendingSyncRaces || []).length > 0 || (state.syncMeta && state.syncMeta.dirtyProfile);
+    if (!hasWork || autoRetryAttempt >= 4) return;
+    const delay = Math.min(60000, 3000 * Math.pow(2, autoRetryAttempt++));
+    autoRetryTimer = setTimeout(() => {
+      if (navigator.onLine !== false) syncFromCloud({ isManual: false });
+    }, delay);
+  }
+
+  async function syncFromCloud(opts = {}) {
+    const isManual = !!opts.isManual;
     if (!KD.Cloud.isConfigured() || !KD.Cloud.isAuthenticated()) {
       updateAuthUI();
-      return false;
+      return { ok: false, reason: 'Not signed in.', uploaded: 0 };
     }
+    if (navigator.onLine === false) {
+      setSyncMeta({ lastSyncStatus: 'offline', lastSyncError: 'No internet connection — local changes are safely queued.' });
+      setSyncLabel('Offline — local cache preserved');
+      return { ok: false, reason: 'Offline — changes safely queued locally.', uploaded: 0 };
+    }
+    if (isSyncing) {
+      return { ok: false, reason: 'Sync already in progress…', busy: true, uploaded: 0 };
+    }
+    isSyncing = true;
     setSyncLabel('Synchronizing…');
+    setSyncMeta({ lastSyncStatus: 'syncing', lastSyncError: '' });
+
+    let uploaded = 0;
+    let schemaNote = '';
     try {
-      await flushPendingRaces();
+      const qRes = await flushPendingRaces();
+      uploaded += qRes.uploaded;
+      if (qRes.remaining > 0 && qRes.lastErr) throw qRes.lastErr;
+
+      let profilePushed = false;
       const remote = await KD.Cloud.fetchOwnProfile();
       if (remote) {
         state.profile.id = remote.id;
-        state.profile.username = remote.username || state.profile.username;
-        state.profile.displayName = remote.display_name || state.profile.displayName;
-        state.profile.avatar = remote.avatar || state.profile.avatar;
-        state.profile.country = remote.country || '';
-        state.profile.showCountry = !!remote.show_country;
-        if (typeof remote.is_public === 'boolean') state.profile.isPublic = remote.is_public;
-        state.profile.xp = Math.max(state.profile.xp, Number(remote.xp) || 0);
-        state.profile.wins = Math.max(state.profile.wins || 0, Number(remote.wins) || 0);
-        if (remote.social_links) state.profile.socialLinks = Object.assign(state.profile.socialLinks, remote.social_links);
-        if (remote.selected_vehicle) state.garage.selectedVehicle = remote.selected_vehicle;
-        if (remote.vehicle_custom) state.garage.vehicleCustom = Object.assign({}, state.garage.vehicleCustom, remote.vehicle_custom);
-        if (Array.isArray(remote.unlocked_vehicles)) {
-          state.garage.unlockedVehicles = Array.from(new Set([...KD.Storage.STARTER_VEHICLES, ...state.garage.unlockedVehicles, ...remote.unlocked_vehicles]));
-        }
-
-        // Prevent stale cloud settings from overwriting newer local edits!
         const localTs = Date.parse(state.settings.settingsUpdatedAt || '') || 0;
         const remoteTs = Date.parse((remote.settings && remote.settings.settingsUpdatedAt) || remote.updated_at || '') || 0;
-        if (localTs > remoteTs && localTs > 0) {
-          await KD.Cloud.saveProfileToCloud(state);
+        const shouldPush = isManual || (state.syncMeta && state.syncMeta.dirtyProfile) || (localTs > remoteTs && localTs > 0);
+        if (shouldPush) {
+          const pushRes = await KD.Cloud.saveProfileToCloud(state);
+          if (pushRes && pushRes.ok) {
+            profilePushed = true;
+            if (pushRes.schemaNote) schemaNote = pushRes.schemaNote;
+          }
         } else {
+          state.profile.username = remote.username || state.profile.username;
+          state.profile.displayName = remote.display_name || state.profile.displayName;
+          state.profile.avatar = remote.avatar || state.profile.avatar;
+          state.profile.country = remote.country || '';
+          state.profile.showCountry = !!remote.show_country;
+          if (typeof remote.is_public === 'boolean') state.profile.isPublic = remote.is_public;
+          if (remote.social_links) state.profile.socialLinks = Object.assign(state.profile.socialLinks, remote.social_links);
+          if (remote.selected_vehicle) state.garage.selectedVehicle = remote.selected_vehicle;
+          if (remote.vehicle_custom) state.garage.vehicleCustom = Object.assign({}, state.garage.vehicleCustom, remote.vehicle_custom);
           if (remote.theme) state.settings.theme = KD.Storage.resolveThemeId(remote.theme);
           if (remote.settings && typeof remote.settings === 'object') {
             state.settings = Object.assign({}, state.settings, remote.settings);
@@ -152,28 +243,68 @@
           if (remote.font_prefs && typeof remote.font_prefs === 'object') {
             Object.assign(state.settings, remote.font_prefs);
           }
+          if (remote.goals && typeof remote.goals === 'object') state.goals = Object.assign({}, state.goals, remote.goals);
         }
-
-        if (remote.goals && typeof remote.goals === 'object') state.goals = Object.assign({}, state.goals, remote.goals);
-        if (Array.isArray(remote.achievements)) state.achievements = Array.from(new Set([...state.achievements, ...remote.achievements]));
+        // Monotonic merge — NEVER lowers XP, wins, PB, races, vehicles or achievements!
+        if (Array.isArray(remote.unlocked_vehicles)) {
+          state.garage.unlockedVehicles = Array.from(new Set([...KD.Storage.STARTER_VEHICLES, ...state.garage.unlockedVehicles, ...remote.unlocked_vehicles]));
+        }
+        if (Array.isArray(remote.achievements)) {
+          state.achievements = Array.from(new Set([...state.achievements, ...remote.achievements]));
+        }
+        state.profile.xp = Math.max(state.profile.xp, Number(remote.xp) || 0);
+        state.profile.wins = Math.max(state.profile.wins || 0, Number(remote.wins) || 0);
         state.stats.personalBestWpm = Math.max(state.stats.personalBestWpm, Number(remote.best_wpm) || 0);
         state.stats.bestAccuracy = Math.max(state.stats.bestAccuracy || 0, Number(remote.best_accuracy) || 0);
         state.stats.totalTests = Math.max(state.stats.totalTests, Number(remote.total_races) || 0);
         state.stats.totalWords = Math.max(state.stats.totalWords, Number(remote.total_words) || 0);
         state.stats.totalTimeSec = Math.max(state.stats.totalTimeSec, Number(remote.total_time_sec) || 0);
         state.stats.streak = Math.max(state.stats.streak, Number(remote.streak) || 0);
-        state.lastSyncedAt = new Date().toISOString();
+
         KD.Storage.save();
-        applyStateToUI();
-        setSyncLabel(`Last synced: ${formatSyncTime(state.lastSyncedAt)}`);
+        const activelyTyping = KD.TypingEngine && (KD.TypingEngine.isActive() || (KD.TypingEngine.getSnapshot && KD.TypingEngine.getSnapshot().totalTyped > 0));
+        if (!activelyTyping) {
+          applyStateToUI({ skipRestart: true });
+        } else {
+          KD.Settings.applyAll(state.settings);
+        }
+      } else if (isManual) {
+        const pushRes = await KD.Cloud.saveProfileToCloud(state);
+        if (pushRes && pushRes.ok) {
+          profilePushed = true;
+          if (pushRes.schemaNote) schemaNote = pushRes.schemaNote;
+        }
       }
-      KD.Multiplayer.connectLobby();
+
+      autoRetryAttempt = 0;
+      const nowIso = new Date().toISOString();
+      const syncedTotal = uploaded + (profilePushed ? 1 : 0);
+      state.lastSyncedAt = nowIso;
+      setSyncMeta({
+        dirtyProfile: false,
+        lastSyncAt: nowIso,
+        lastSyncStatus: 'ok',
+        lastSyncError: schemaNote,
+        lastSyncedCount: syncedTotal,
+        lastProfileUpdatedAt: (remote && remote.updated_at) || nowIso
+      });
+      setSyncLabel(`Last synced: ${formatSyncTime(nowIso)}`);
       updateAuthUI();
-      return true;
+      try { KD.Multiplayer.connectLobby(); } catch (e) {}
+      return { ok: true, uploaded, profilePushed, syncedTotal, schemaNote };
     } catch (e) {
+      const msg = (e && e.message) || 'Could not reach server.';
+      setSyncMeta({
+        lastSyncStatus: navigator.onLine === false ? 'offline' : 'error',
+        lastSyncError: msg
+      });
       setSyncLabel('Sync failed — local cache preserved');
       updateAuthUI();
-      return false;
+      scheduleAutoRetry();
+      return { ok: false, reason: msg, uploaded };
+    } finally {
+      isSyncing = false;
+      renderSyncStatusUI();
     }
   }
 
@@ -294,6 +425,10 @@
       $('#auth-user-email').textContent = (u && u.email) || state.profile.username;
     } else {
       switchAuthTab(tab);
+      if (getResendRemainingSec() > 0 && $('#auth-resend-row')) {
+        $('#auth-resend-row').hidden = false;
+        ensureResendCountdown();
+      }
     }
     $('#modal-auth').hidden = false;
   }
@@ -305,12 +440,83 @@
     $('#form-reset').hidden = tab !== 'reset';
     $('#auth-error').hidden = true;
     $('#auth-success').hidden = true;
+    const resendRow = $('#auth-resend-row');
+    if (resendRow) resendRow.hidden = (tab === 'reset') || (!lastAuthEmail && getResendRemainingSec() === 0);
+    updateResendCooldownUI();
   }
 
   function showAuthMsg(kind, text) {
     const err = $('#auth-error'), ok = $('#auth-success');
     if (kind === 'err') { err.textContent = text; err.hidden = false; ok.hidden = true; }
     else { ok.textContent = text; ok.hidden = false; err.hidden = true; }
+  }
+
+  function getResendRemainingSec() {
+    try {
+      const until = Number(window.localStorage.getItem(RESEND_COOLDOWN_KEY) || 0);
+      if (!Number.isFinite(until) || until <= Date.now()) return 0;
+      return Math.ceil((until - Date.now()) / 1000);
+    } catch (e) { return 0; }
+  }
+  function updateResendCooldownUI() {
+    const btn = $('#btn-resend-confirm');
+    if (!btn) return;
+    const rem = getResendRemainingSec();
+    if (rem > 0) { btn.disabled = true; btn.textContent = `Wait ${rem}s`; }
+    else { btn.disabled = isAuthBusy; btn.textContent = 'Resend Confirmation'; }
+  }
+  function ensureResendCountdown() {
+    clearInterval(resendCooldownTimer);
+    updateResendCooldownUI();
+    if (getResendRemainingSec() <= 0) return;
+    resendCooldownTimer = setInterval(() => {
+      updateResendCooldownUI();
+      if (getResendRemainingSec() <= 0) clearInterval(resendCooldownTimer);
+    }, 1000);
+  }
+  function startResendCooldown(seconds = 60) {
+    try { window.localStorage.setItem(RESEND_COOLDOWN_KEY, String(Date.now() + seconds * 1000)); } catch (e) {}
+    ensureResendCountdown();
+  }
+  function showResendRow(email) {
+    if (email) lastAuthEmail = email;
+    const row = $('#auth-resend-row');
+    if (row) row.hidden = false;
+    ensureResendCountdown();
+  }
+  function bindEmailHint(inputSel, hintSel) {
+    const inp = $(inputSel), hint = $(hintSel);
+    if (!inp || !hint) return;
+    const render = (showFormatErr) => {
+      const raw = inp.value;
+      hint.textContent = '';
+      if (!raw || !raw.trim()) { hint.hidden = true; return; }
+      const v = KD.Cloud.validateEmail(raw);
+      if (v.suggestion) {
+        const msg = document.createElement('span');
+        msg.textContent = 'Did you mean ';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'email-suggest-btn';
+        btn.textContent = `Use ${v.suggestion}`;
+        btn.addEventListener('click', () => {
+          inp.value = v.suggestion;
+          hint.textContent = '';
+          hint.hidden = true;
+          inp.focus();
+        });
+        hint.appendChild(msg);
+        hint.appendChild(btn);
+        hint.hidden = false;
+      } else if (showFormatErr && !v.ok) {
+        hint.textContent = v.error;
+        hint.hidden = false;
+      } else {
+        hint.hidden = true;
+      }
+    };
+    inp.addEventListener('input', () => render(false));
+    inp.addEventListener('blur', () => render(true));
   }
 
   function promptDeleteAccount() {
@@ -834,6 +1040,9 @@
     $('#live-acc').textContent = `${snap.accuracy.toFixed(snap.accuracy % 1 === 0 ? 0 : 1)}%`;
     $('#live-errors').textContent = String(snap.errors);
     $('#live-chars').textContent = String(snap.totalTyped);
+    const mwcTarget = $('#mwc-target'), mwcTyped = $('#mwc-typed');
+    if (mwcTarget) mwcTarget.textContent = snap.curTargetWord || 'ready';
+    if (mwcTyped) mwcTyped.textContent = snap.curTypedWord || '';
     if (!KD.Multiplayer.isInActiveRace()) {
       KD.RaceEngine.update({ active: snap.started && !snap.finished, finished: snap.finished, mode: snap.mode, netWpm: snap.netWpm, progressPct: snap.progressPct, elapsedSec: snap.elapsedSec, durationSec: snap.durationSec, totalChars: snap.totalChars });
     }
@@ -951,11 +1160,25 @@
           await KD.Cloud.submitRaceResult(raceRecord);
           await KD.Cloud.saveProfileToCloud(state);
           state.lastSyncedAt = new Date().toISOString();
+          setSyncMeta({
+            dirtyProfile: false,
+            lastSyncAt: state.lastSyncedAt,
+            lastSyncStatus: 'ok',
+            lastSyncError: '',
+            lastSyncedCount: 2
+          });
           setSyncLabel(`Last synced: ${formatSyncTime(state.lastSyncedAt)}`);
           syncedCloud = true;
         } catch (e) {
           state.pendingSyncRaces.push(raceRecord);
+          state.pendingSyncRaces = KD.Storage.dedupePendingRaces(state.pendingSyncRaces);
+          setSyncMeta({
+            dirtyProfile: true,
+            lastSyncStatus: navigator.onLine === false ? 'offline' : 'error',
+            lastSyncError: (e && e.message) || 'Race saved locally; will sync automatically.'
+          });
           setSyncLabel('Race queued — retrying sync when online');
+          scheduleAutoRetry();
         }
       }
     }
@@ -981,6 +1204,10 @@
     $('#res-subtitle').textContent = `${res.difficulty} · ${res.category} · ${res.lang === 'hinglish' ? 'Hinglish' : res.lang.toUpperCase()}`;
     $('#res-xp').textContent = `+${earnedXp} XP`;
     $('#res-sync-note').textContent = syncedCloud ? 'Validated & Saved to Cloud' : (KD.Cloud.isAuthenticated() ? 'Queued for sync' : 'Saved locally');
+    if (pendingSwReload && waitingWorker) {
+      $('#update-banner').hidden = false;
+      $('#btn-sw-reload').textContent = 'Reload Now';
+    }
 
     const eb = $('#res-exam-box');
     if (res.exam) {
@@ -1251,6 +1478,7 @@
     $('#soc-yt-url').value = p.socialLinks.youtube.url || '';   $('#soc-yt-pub').checked = !!p.socialLinks.youtube.public;
     $('#soc-web-url').value = p.socialLinks.website.url || '';  $('#soc-web-pub').checked = !!p.socialLinks.website.public;
     updateAuthUI();
+    renderSyncStatusUI();
   }
 
   function copyResult() {
@@ -1282,26 +1510,47 @@
     $('#modal-auth').addEventListener('click', (e) => { if (e.target === $('#modal-auth')) $('#modal-auth').hidden = true; });
     $$('[data-auth-tab]').forEach((b) => b.addEventListener('click', () => switchAuthTab(b.dataset.authTab)));
 
-    // Auth Forms
+    // Auth Forms (email validation, typo hints, double-submit lock & 429 rate-limit UX)
+    bindEmailHint('#login-email', '#login-email-hint');
+    bindEmailHint('#signup-email', '#signup-email-hint');
+    bindEmailHint('#reset-email', '#reset-email-hint');
+
     $('#form-login').addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (isAuthBusy) return;
       if (!KD.Cloud.isConfigured()) { showAuthMsg('err', 'Add Supabase URL and anon key to config/supabase-config.js first.'); return; }
+      const ev = KD.Cloud.validateEmail($('#login-email').value);
+      if (!ev.ok) { showAuthMsg('err', ev.error); $('#login-email').focus(); return; }
+      const pw = $('#login-password').value;
+      if (!pw) { showAuthMsg('err', 'Please enter your password.'); $('#login-password').focus(); return; }
+      isAuthBusy = true;
       const btn = $('#btn-login-submit'); btn.disabled = true; btn.textContent = 'Signing in…';
       try {
-        await KD.Cloud.signIn({ email: $('#login-email').value, password: $('#login-password').value });
+        await KD.Cloud.signIn({ email: ev.email, password: pw });
+        lastAuthEmail = '';
+        if ($('#auth-resend-row')) $('#auth-resend-row').hidden = true;
         await syncFromCloud();
         $('#modal-auth').hidden = true;
         showToast('Signed in. Cloud sync & multiplayer active!');
       } catch (err) {
-        showAuthMsg('err', err.message || 'Login failed.');
-      } finally { btn.disabled = false; btn.textContent = 'Log In'; }
+        showAuthMsg('err', KD.Cloud.formatAuthError(err));
+        if (/not confirmed/i.test(String((err && err.message) || ''))) showResendRow(ev.email);
+      } finally { isAuthBusy = false; btn.disabled = false; btn.textContent = 'Log In'; updateResendCooldownUI(); }
     });
 
     $('#form-signup').addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (isAuthBusy) return;
       if (!KD.Cloud.isConfigured()) { showAuthMsg('err', 'Add Supabase URL and anon key to config/supabase-config.js first.'); return; }
+      const displayName = $('#signup-name').value.trim();
+      const username = $('#signup-username').value.trim().toLowerCase();
+      const ev = KD.Cloud.validateEmail($('#signup-email').value);
       const pw = $('#signup-password').value;
       const pwc = $('#signup-password-confirm') ? $('#signup-password-confirm').value : pw;
+      if (!displayName) { showAuthMsg('err', 'Please enter your display name.'); $('#signup-name').focus(); return; }
+      if (!/^[a-z0-9_]{3,20}$/.test(username)) { showAuthMsg('err', 'Username must be 3–20 characters (letters, numbers, underscore only).'); $('#signup-username').focus(); return; }
+      if (!ev.ok) { showAuthMsg('err', ev.error); $('#signup-email').focus(); return; }
+      if (!pw || pw.length < 8) { showAuthMsg('err', 'Password must be at least 8 characters long.'); $('#signup-password').focus(); return; }
       if (pw !== pwc) { showAuthMsg('err', 'Passwords do not match. Please re-enter carefully.'); return; }
       if ($('#consent-terms') && !$('#consent-terms').checked) {
         showAuthMsg('err', 'Please agree to the Privacy Policy, Terms & Community Guidelines.'); return;
@@ -1309,41 +1558,71 @@
       if ($('#consent-leaderboard') && !$('#consent-leaderboard').checked) {
         showAuthMsg('err', 'Please acknowledge public leaderboard visibility (you can switch to Private in Settings).'); return;
       }
+      isAuthBusy = true;
       const btn = $('#btn-signup-submit'); btn.disabled = true; btn.textContent = 'Creating…';
       try {
-        const res = await KD.Cloud.signUp({
-          displayName: $('#signup-name').value,
-          username: $('#signup-username').value,
-          email: $('#signup-email').value,
-          password: pw
-        });
+        const res = await KD.Cloud.signUp({ displayName, username, email: ev.email, password: pw });
         state.profile.consentVersion = 'v4-2026-12';
         state.profile.consentAt = new Date().toISOString();
         KD.Storage.save();
         if (res.needsEmailConfirm) {
-          showAuthMsg('ok', 'Account created! Check your email to confirm, then log in.');
+          showAuthMsg('ok', 'Account created! Check your inbox/spam folder to confirm your email, then log in.');
+          startResendCooldown(60);
+          showResendRow(ev.email);
         } else {
+          lastAuthEmail = '';
+          if ($('#auth-resend-row')) $('#auth-resend-row').hidden = true;
           await KD.Cloud.saveProfileToCloud(state);
           await syncFromCloud();
           $('#modal-auth').hidden = true;
           showToast('Welcome to KeyDrift! Account created.');
         }
       } catch (err) {
-        showAuthMsg('err', err.message || 'Registration failed.');
-      } finally { btn.disabled = false; btn.textContent = 'Create Account'; }
+        showAuthMsg('err', KD.Cloud.formatAuthError(err));
+        if (err && (err.status === 429 || /rate limit|over_email_send_rate_limit/i.test(String(err.message || '')))) startResendCooldown(60);
+      } finally { isAuthBusy = false; btn.disabled = false; btn.textContent = 'Create Account'; updateResendCooldownUI(); }
     });
 
     $('#form-reset').addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (isAuthBusy) return;
       if (!KD.Cloud.isConfigured()) { showAuthMsg('err', 'Configure Supabase first to send password reset emails.'); return; }
+      const ev = KD.Cloud.validateEmail($('#reset-email').value);
+      if (!ev.ok) { showAuthMsg('err', ev.error); $('#reset-email').focus(); return; }
+      isAuthBusy = true;
       const btn = $('#btn-reset-submit'); btn.disabled = true; btn.textContent = 'Sending…';
       try {
-        await KD.Cloud.sendPasswordReset($('#reset-email').value);
-        showAuthMsg('ok', 'Password reset email sent. Check your inbox.');
+        await KD.Cloud.sendPasswordReset(ev.email);
+        showAuthMsg('ok', 'Password reset email sent. Check your inbox and spam folder.');
+        startResendCooldown(60);
       } catch (err) {
-        showAuthMsg('err', err.message || 'Could not send reset email.');
-      } finally { btn.disabled = false; btn.textContent = 'Send Reset Link'; }
+        showAuthMsg('err', KD.Cloud.formatAuthError(err));
+        if (err && (err.status === 429 || /rate limit|over_email_send_rate_limit/i.test(String(err.message || '')))) startResendCooldown(60);
+      } finally { isAuthBusy = false; btn.disabled = false; btn.textContent = 'Send Reset Link'; updateResendCooldownUI(); }
     });
+
+    const btnResend = $('#btn-resend-confirm');
+    if (btnResend) {
+      btnResend.addEventListener('click', async () => {
+        if (isAuthBusy || getResendRemainingSec() > 0) return;
+        if (!KD.Cloud.isConfigured()) { showAuthMsg('err', 'Configure Supabase first before resending confirmation emails.'); return; }
+        const rawEmail = lastAuthEmail || ($('#signup-email') && $('#signup-email').value) || ($('#login-email') && $('#login-email').value) || '';
+        const ev = KD.Cloud.validateEmail(rawEmail);
+        if (!ev.ok) { showAuthMsg('err', ev.error); return; }
+        isAuthBusy = true;
+        btnResend.disabled = true;
+        btnResend.textContent = 'Sending…';
+        try {
+          await KD.Cloud.resendConfirmationEmail(ev.email);
+          lastAuthEmail = ev.email;
+          showAuthMsg('ok', `Confirmation email resent to ${ev.email}. Check your inbox and spam folder.`);
+          startResendCooldown(60);
+        } catch (err) {
+          showAuthMsg('err', KD.Cloud.formatAuthError(err));
+          if (err && (err.status === 429 || /rate limit|over_email_send_rate_limit/i.test(String(err.message || '')))) startResendCooldown(60);
+        } finally { isAuthBusy = false; updateResendCooldownUI(); }
+      });
+    }
 
     $('#btn-auth-logout').addEventListener('click', async () => {
       KD.Multiplayer.disconnectAll();
@@ -1357,8 +1636,17 @@
 
     const doSync = async () => {
       if (!KD.Cloud.isAuthenticated()) { showToast('Sign in to sync with the cloud.'); return; }
-      const ok = await syncFromCloud();
-      showToast(ok ? 'Cloud data synchronized.' : 'Sync failed — check connection.');
+      const btns = [$('#btn-auth-sync'), $('#btn-sync-now')].filter(Boolean);
+      btns.forEach((b) => { b.disabled = true; });
+      const res = await syncFromCloud({ isManual: true });
+      btns.forEach((b) => { b.disabled = false; });
+      if (res.busy) { showToast('Sync already running…'); return; }
+      if (res.ok) {
+        const extra = res.schemaNote ? ` (${res.schemaNote})` : '';
+        showToast(`Synced successfully! (${res.syncedTotal} change${res.syncedTotal === 1 ? '' : 's'} verified)${extra}`, 3600);
+      } else {
+        showToast(`Sync paused: ${res.reason || 'Check connection.'}`, 4200);
+      }
     };
     $('#btn-auth-sync').addEventListener('click', doSync);
     $('#btn-sync-now').addEventListener('click', doSync);
@@ -1755,21 +2043,13 @@
       if (document.body.classList.contains('is-typing-focus') && !KD.TypingEngine.isActive()) setFocusMode(false);
     });
     window.addEventListener('resize', () => { if (!$('#result-panel').hidden && lastResult) KD.Stats.drawResultChart($('#result-chart'), lastResult.timeline); });
-    window.addEventListener('online', async () => {
-      await flushPendingRaces();
-      if (KD.Cloud.isConfigured() && KD.Cloud.isAuthenticated()) {
-        const localTs = Date.parse(state.settings.settingsUpdatedAt || '') || 0;
-        const syncTs = Date.parse(state.lastSyncedAt || '') || 0;
-        if (localTs > syncTs) {
-          try {
-            await KD.Cloud.saveProfileToCloud(state);
-            state.lastSyncedAt = new Date().toISOString();
-            KD.Storage.save();
-            setSyncLabel(`Last synced: ${formatSyncTime(state.lastSyncedAt)}`);
-          } catch (e) {}
-        }
-      }
-      KD.Multiplayer.connectLobby();
+    window.addEventListener('online', () => {
+      autoRetryAttempt = 0;
+      syncFromCloud({ isManual: false });
+    });
+    window.addEventListener('offline', () => {
+      setSyncMeta({ lastSyncStatus: 'offline', lastSyncError: 'Offline — progress is safely saved locally.' });
+      setSyncLabel('Offline — local cache preserved');
     });
 
     // PWA Install Prompt
@@ -1790,12 +2070,21 @@
       showToast('KeyDrift installed successfully!');
     });
 
-    // SW Update Banner
-    $('#btn-sw-reload').addEventListener('click', () => { if (waitingWorker) waitingWorker.postMessage({ type: 'SKIP_WAITING' }); else window.location.reload(); });
+    // SW Update Banner — NEVER force-reloads while user is actively typing!
+    $('#btn-sw-reload').addEventListener('click', () => {
+      if (KD.TypingEngine && KD.TypingEngine.isActive()) {
+        pendingSwReload = true;
+        $('#btn-sw-reload').textContent = 'Queued…';
+        showToast('Update queued — KeyDrift will refresh safely right after your test finishes.', 4000);
+        return;
+      }
+      if (waitingWorker) waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+      else window.location.reload();
+    });
     $('#btn-sw-dismiss').addEventListener('click', () => { $('#update-banner').hidden = true; });
   }
 
-  function applyStateToUI() {
+  function applyStateToUI(opts = {}) {
     activeMode = state.settings.lastMode || 'time';
     activeTime = state.settings.lastTime || 30;
     activeWords = state.settings.lastWords || 25;
@@ -1814,13 +2103,15 @@
     renderThemeControls();
     renderSoundButtons();
     updateAuthUI();
+    renderSyncStatusUI();
     applyCurrentVehicleToTrack();
-    startSession();
+    if (!opts.skipRestart) startSession();
   }
 
   function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
     if (window.location.protocol !== 'https:' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') return;
+    const hadController = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.register('./sw.js').then((reg) => {
       if (reg.waiting) { waitingWorker = reg.waiting; $('#update-banner').hidden = false; }
       reg.addEventListener('updatefound', () => {
@@ -1831,10 +2122,21 @@
       });
     }).catch(() => {});
     let refreshing = false;
-    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!refreshing) { refreshing = true; window.location.reload(); } });
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      // Never force-reload on first-ever visit when SW claims the initial client!
+      if (!hadController) return;
+      if (KD.TypingEngine && KD.TypingEngine.isActive()) {
+        pendingSwReload = true;
+        $('#update-banner').hidden = false;
+        showToast('New version ready — finishes loading right after your test.', 3500);
+        return;
+      }
+      if (!refreshing) { refreshing = true; window.location.reload(); }
+    });
   }
 
   async function init() {
+    if (KD.Device && KD.Device.init) KD.Device.init();
     state = KD.Storage.load();
     populateExamSelects();
     populateFontSelects();
@@ -1888,6 +2190,7 @@
     registerServiceWorker();
 
     if (KD.Storage.wasCorrupted()) showToast('Previous local data was corrupted and backed up safely.', 4200);
+    else if (KD.Storage.migratedFrom && KD.Storage.migratedFrom()) showToast(`Upgraded from v${KD.Storage.migratedFrom()} — all saved data & backup preserved!`, 4200);
 
     // Handle invite link ?room=XXXXXX
     const params = new URLSearchParams(window.location.search);
