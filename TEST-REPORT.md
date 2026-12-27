@@ -1,87 +1,70 @@
-# KeyDrift v3.0.0 — Verification & Test Report
+# KeyDrift v4.0.1 — Honest Automated & Live Browser QA Report
 
-**Date:** 2026-12-26  
-**Environment:** Windows, Node.js v24.22.0, Google Chrome Headless via CDP (local HTTP server)
-
----
-
-## Important Transparency Note About Uploaded Files
-
-- The Turn 8 prompt mentioned attaching a new KeyDrift ZIP and a **screen recording showing the cursor issue**. No new ZIP or screen recording was present in the upload directory (only the two earlier ZIPs from previous turns existed).
-- Therefore, the cursor-jumping root cause was diagnosed directly by inspecting the existing v2.0.0 `js/typing-engine.js` code and reproducing caret geometry live in headless Chrome.
+**Live URL:** https://prince-patel-tech.github.io/Prince-Typing/  
+**GitHub Repository:** https://github.com/prince-patel-tech/Prince-Typing  
+**Backup Branch (Original v3.0.0):** `backup/pre-upgrade-2026-12-27` (`92c5bf87ae6c2a4fd2ddf4e65d2a18b2b982b3d8`)  
+**v4.0.0 Feature Commit:** `44bb452660c2e9cab983b45ae8713f9ad451a5e2`  
+**v4.0.1 Hotfix Commit:** `b92b45da38044ff77b60f14dbc1cb8067d8fde50`  
+**Date:** 2026-12-27
 
 ---
 
-## 1. Static QA Suite (`qa_v3_static.js`) — **90 / 90 PASSED**
+## 1. Automated Static & Unit Checks (Node.js) — PASSED (38/38)
 
-- All 26 required files verified present (`index.html`, `manifest.json`, `sw.js`, `offline.html`, `.env.example`, `config/supabase-config.js`, `supabase/schema.sql`, CSS, JS modules incl. `js/multiplayer.js`, icons).
-- Zero JS syntax errors across all 14 JavaScript files (`vm.Script`).
-- Balanced CSS braces across `css/style.css`, `css/components.css`, `css/responsive.css`.
-- 100% of JS DOM ID references match existing IDs in `index.html`.
-- `config/supabase-config.js` ships clean with empty `SUPABASE_URL` and `SUPABASE_ANON_KEY` (zero hardcoded secrets or JWTs).
-- Zero `TODO`/`FIXME` comments and zero native `alert`/`confirm`/`prompt` dialogs.
-- `sw.js` cache bumped to `keydrift-cache-v3.0.0`, includes `./js/multiplayer.js`, all `CORE_ASSETS` verified on disk.
-- `manifest.json` validated (`standalone`, 4 icons).
-- All 10 Prince themes verified in both `js/data.js` and `css/style.css`.
-- All 10 requested fonts verified in both `js/data.js` and Google Fonts `<link>`.
-- `Mahindra Thar` (with `spareTire: true`) and `Maruti Suzuki Swift` verified in `js/vehicles.js`.
-- `js/sound.js` verified to contain strictly `mechanical` / `off` (zero legacy profiles or harsh oscillators).
-- `supabase/schema.sql` verified to contain `rooms`, `room_participants`, `room_invitations`, `submit_race_result`, `create_private_room`, `join_room_by_code`, `start_room_countdown`, `finish_multiplayer_race`, `find_public_player_by_username`, `delete_own_account`, `protect_profile_server_stats`, and `enable row level security`.
-- `.word { position: static; }` invariant confirmed in CSS (prevents caret double-offset).
-- `js/storage.js` verified to migrate v1/v2 saves → v3 (`LEGACY_THEME_MAP`, `LEGACY_V2_KEY`, `keydrift_state_v3`).
-- `js/multiplayer.js` verified XSS-safe (no `innerHTML` interpolation of user display names/usernames).
-- Subtle `Created by Prince Patel` credit present in footer and About view.
+- `node --check` passed on all **15 JS files** (`13` in `js/`, `config/supabase-config.js`, `sw.js`).
+- `manifest.json` valid JSON (`#C89B3C` / `#18171C`).
+- `sw.js` cache bumped to `keydrift-cache-v4.0.1`; all **29** `CORE_ASSETS` exist on disk.
+- `KD.Data.THEMES` contains **30 unique themes**; index `0` is `prince-royale`; every theme has a matching `[data-theme="..."]` CSS rule.
+- Balanced CSS braces across `css/style.css`, `css/themes-studio.css`, `css/components.css`, `css/responsive.css`.
+- Single-origin caret invariant intact (`.word { position: static; }`), CSS variables `--typing-ws` & `--typing-weight` wired.
+- `KD.Vehicles.VEHICLES` contains **12 vehicles** including `mahindra-thar`, `mahindra-scorpio`, `toyota-fortuner`, `maruti-swift`.
+- Settings defaults validated (`theme=prince-royale`, `letterSpacing=0.01`, `wordSpacing=0.45`, `fontWeight=400`).
+- Progressive XP formula verified exact match with `100*(L-1) + 25*(L-1)^2` (`L1:0, L2:125, L3:300, L5:800, L10:2925, L15:6300, L20:10925, L30:23925`).
+- Anti-spam XP gate verified (`<30 chars` or `<10s` → `0 XP`; `30s@60wpm` → `50 XP`; `30s@85wpm hard PB` → `118 XP`; capped at `180 XP`).
+- All **272** `$('#id')` selectors in `js/app.js` exist in `index.html`.
+- Local links/assets resolve across `index.html`, `privacy.html`, `terms.html`, `community.html`, `offline.html`.
+- Zero `service_role` keys, `sb_secret_*`, or hardcoded JWTs found in repo files.
+- `supabase/schema.sql` and `supabase/migrations/004_v4_upgrade.sql` synced (`is_public`, `consent_version`, `consent_at`, `prince-royale`, `mahindra-scorpio`, `trg_races_rate_limit`, `diff_mult`).
 
 ---
 
-## 2. Headless Chrome E2E Suite (`qa_v3_browser.js`) — **38 / 38 PASSED**
+## 2. Live Browser QA (Deployed GitHub Pages) — PASSED
 
-| Test Area | Result | Measured Detail |
-|---|---|---|
-| Default theme & live track vehicle | PASS | `prince-editorial`, `Mahindra Thar` SVG rendered on Drift Track |
-| Primary nav structure | PASS | 8 views including `Race` (Multiplayer) |
-| **Caret accuracy — Word 0 char 0** | PASS | `dx = 0.00px, dy = 2.00px` |
-| **Caret accuracy — Word 0 char 2** | PASS | `dx = 0.25px, dy = 0.00px` |
-| **Caret accuracy — Word 6 char 0** | PASS | `dx = 0.25px, dy = 0.00px` |
-| **Caret accuracy — Word 6 char 1** | PASS | `dx = 0.13px, dy = 0.00px` |
-| **Caret accuracy — Line 2 wrap** | PASS | `dx = 0.00px, dy = 0.50px` |
-| Fast multi-word space batch | PASS | Commits word 0 & preserves typed prefix for word 1 |
-| Error highlight & Backspace clear | PASS | `.ch.incorrect` toggles accurately |
-| 10 Prince themes + live hover preview | PASS | All 10 rendered; hover switches live + Cancel reverts + Apply commits |
-| Font Studio | PASS | 6 UI fonts, 10 Typing fonts, live `--typing-size` update |
-| Sound choices | PASS | Strictly 2 cards (`Premium Mechanical Keyboard`, `Sound OFF`) |
-| Reload persistence | PASS | Theme (`prince-royale`), font size (`30px`), Sound (`off`) all persist |
-| Garage Thar & Swift | PASS | Both listed; equipping Swift updates live track & persists across reload |
-| Honest unconfigured notices | PASS | Multiplayer & Leaderboard show Supabase setup notice, zero fake users/bots |
-| 10-word race + Result Screen | PASS | Completes cleanly, displays Result Panel |
-| Result Screen `Enter` shortcut | PASS | Starts Next Race without interfering with typing |
-| Responsive overflow | PASS | `<= 0px` overflow at `1920×1080`, `1366×768`, `768×1024`, `390×844`, `360×800` |
-| Console / runtime hygiene | PASS | 0 console errors, 0 uncaught exceptions, 0 local 404s |
+### Round 1 (`44bb4526`, `?v=4`)
+- **Initial HTTP/Network:** 19/19 requests returned HTTP 200; `data-theme="prince-royale"`.
+- **Theme Studio:** 30 theme cards rendered; search `"Dracula"` → 1; `Dark` filter → 17; hover preview + Cancel reverted cleanly to `prince-royale`.
+- **Independent Character & Word Spacing + Caret Accuracy:**
+  - `Relaxed` char (`0.05em`) + `Compact` word (`0.28em`): `--typing-ls: 0.05em; --typing-ws: 0.28em;`; caret `dx`: `0.00px` (word 0 start), `0.20px` (word 0 mid), `0.12px` (word 1 start), `0.25px` (word 6 mid), `0.07px` (word 7 start).
+  - `Compact` char (`-0.01em`) + `Relaxed` word (`0.78em`): `--typing-ls: -0.01em; --typing-ws: 0.78em;`; caret `dx`: `0.00px` (word 0 start), `0.35px` (word 0 mid), `0.03px` (word 1 start), `0.33px` (word 1 mid), `0.35px` (word 6 start), `0.40px` (word 6 mid).
+  - Fast typing + Backspace (`"plan"` delete 2 chars & retype): `4/4` correct spans, zero skips or duplicates.
+- **Vehicle Garage:** 12 `.v-card` items present incl. Mahindra Thar, Mahindra Scorpio, Toyota Fortuner, Maruti Suzuki Swift. Equipping `Mahindra Scorpio` updated `#race-vehicle-name` live on the Drift Track.
+- **Focus Mode:** `#btn-focus-mode` enabled `body.is-fullscreen-focus` + visible `#focus-exit-bar`; `Escape` exited cleanly.
+- **Stats & XP:** `Level 1 · 51 / 125 XP (51 total)`, `74 XP to Level 2`, `Next milestone: Lv 3 — Intermediate Racer Tier`, active theme `Prince Royale`.
+- **Signup Consents:** `#signup-password-confirm` visible; `#consent-terms`, `#consent-leaderboard`, `#consent-age` all unchecked by default.
+- **Legal Pages:** `privacy.html`, `terms.html`, `community.html` all returned HTTP 200.
+- **Responsive Overflow:** `hScrollDelta = 0` at `1280x800`, `768x1024`, `390x844`, and `844x390` (note: on `390px` narrow mobile, `<nav>` and mode toolbar intentionally scroll horizontally inside their containers rather than overflowing the document).
 
----
+### Bugs Caught in Round 1 & Fixed in v4.0.1 (`b92b45da`)
+1. **Recursion bug (`js/app.js:83`):** `markSettingsChanged()` recursively called itself instead of `scheduleCloudSave()`, throwing `RangeError: Maximum call stack size exceeded` and blocking `localStorage` persistence on `Reset All to Default` and `Favorites` updates. **Fixed.**
+2. **Word spacing slider snapping (`index.html`):** `#set-word-spacing` had `step="0.02"` (`min="0.18"`), snapping `0.45` to `0.46`. Changed to `step="0.01"`. **Fixed.**
+3. **Header wrap at ~862px (`css/responsive.css`):** Raised nav-wrap breakpoint from `860px` to `960px` so the `Theme` button fits cleanly. **Fixed.**
+4. **SW cache version (`sw.js`):** Bumped to `keydrift-cache-v4.0.1`. **Fixed.**
 
-## 3. Visual Inspection (Screenshots Reviewed)
-
-All 8 screenshots inspected visually via `read_file`:
-- `01_type_editorial.png`: Clean warm editorial typography, crisp Mahindra Thar SVG on Drift Track, caret flush on active word with subtle underline, zero visual clutter.
-- `02_theme_glassmorphism.png`: Genuine translucent frosted glass aesthetic (`backdrop-filter`), distinct Space Grotesk headings, cobalt accents, 10 Prince theme cards.
-- `03_theme_royale.png`: Deep charcoal & antique brass double-bordered stately aesthetic; Font Studio live preview reflects `Fira Code 30px / 1.90 / 0.030em`.
-- `04_garage_thar.png` & `05_garage_swift.png`: Upgraded 3D Canvas Showroom shows cylindrical wheels with alloy rim hubs, tinted sloped windshields, Thar 5-slot upright front grille, sleek Swift hatchback proportions, and matching SVG previews across all 10 garage cards.
-- `06_settings_fonts_sound.png`: Clean 2-option Sound Effects card (`Premium Mechanical Keyboard` vs `Sound OFF`), volume slider, Preview Keystroke button, Typing & Racing toggles.
-- `07_multiplayer.png`: Honest Supabase setup notice, zero fake online players/bots.
-- `08_mobile_390.png`: Crisp mobile spacing, scrollable nav pills, full Mahindra Thar visible on track, readable typing stage, subtle footer credit, zero horizontal overflow.
+### Round 2 Re-Verification (`b92b45da`, `?v=401`) — ALL PASSED
+- **Console / Page / Network Errors:** `0` across theme switching, favorites, spacing edits, garage equip, reset all, and reloads.
+- **Favorites Live Update:** Favoriting `Dracula` showed `1` card in `★ Favorites`; unfavoriting inside `★ Favorites` dropped to `0` immediately without switching tabs.
+- **Persistence & Reset All:** Set `Dracula` + `0.05em` char + `0.28em` word → reloaded → all 3 persisted. Clicked `Reset All to Default` → `#set-word-spacing` read exact `"0.45"` (`step="0.01"`), `data-theme="prince-royale"`, `--typing-ls: 0.01em`, `--typing-ws: 0.45em` → reloaded → all defaults persisted.
+- **Header at `862x842`:** Nav wrapped cleanly onto row 2; `Theme` button right edge `831.2px <= 862px` with zero clipping.
 
 ---
 
-## 4. Not Tested Here (Requires Live External Credentials / Physical Devices)
+## 3. Not Tested Automatically (Manual Steps Required)
 
-The following **cannot** be truthfully marked as passed without live Supabase credentials, two separate accounts, and physical hardware:
+These items could **not** be executed automatically because they require your Supabase SQL Editor access, two live user accounts, physical devices, speakers, or legal review:
 
-- **Live Supabase Auth flows** (Signup email delivery, Login, Password Reset email link, Logout, `delete_own_account()` execution on a live PostgreSQL instance).
-- **Live two-browser / two-device Private Multiplayer race** (confirmed online presence, friend invite delivery, accept/decline state changes, synchronized countdown clock drift, real-time broadcast across cellular networks, atomic `finish_multiplayer_race` race condition under simultaneous submission).
-- **Live Leaderboard** sorting, period filtering (`today` / `week` / `all`), and `protect_profile_server_stats` anti-cheat trigger against a real Supabase database.
-- **SQL Migration execution** (`supabase/schema.sql` has been statically inspected; execute inside your Supabase SQL Editor and verify zero errors).
-- **Physical speaker ear-test** of the procedural mechanical keyboard PCM audio buffers (headless Chrome has no physical speakers).
-- **Physical phone/laptop PWA installation & iOS Safari Add to Home Screen** flow.
-- **Offline cold-boot test with Google Fonts CDN unreachable** (fallback fonts are configured in CSS, and SW skips external origins).
-- **Live typing video comparison** (no screen recording file was attached to the request).
+- [ ] **Run `supabase/migrations/004_v4_upgrade.sql` in Supabase Dashboard → SQL Editor** (enables `is_public`, `consent_version`/`consent_at`, `prince-royale` DB default, balanced DB XP trigger, and 8-second anti-spam cooldown trigger).
+- [ ] **Supabase Auth Redirect URLs:** Add `https://prince-patel-tech.github.io/Prince-Typing/` (and any future custom domain) in Supabase Dashboard → Authentication → URL Configuration. Note `config/supabase-config.js` still lists `REDIRECT_URL: 'https://prince-typing-project.vercel.app'` (kept untouched per project rules).
+- [ ] **Live 2-account end-to-end tests:** Signup email verification, login, password reset email delivery, cross-device sync, RLS isolation check, private multiplayer room race, atomic winner sync, and account deletion.
+- [ ] **Physical device checks:** Real Android soft keyboard input/focus/scroll, iPhone Safari *Add to Home Screen* install flow, OS native fullscreen prompts, and mechanical keyboard audio ear-test.
+- [ ] **Custom domain setup:** Availability checks, purchase (requires your permission), DNS, and GitHub Pages HTTPS (`DOMAIN-SETUP.md`).
+- [ ] **Legal review:** Have a qualified lawyer review `privacy.html`, `terms.html`, and `community.html` against India DPDP Act 2023 / DPDP Rules 2025 commencement dates and your actual operating model.
